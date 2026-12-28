@@ -18,10 +18,13 @@ async function main(): Promise<void> {
   const linkStore = new LinkStore(config.dataDir);
   await linkStore.load();
 
+  let mixerRef: ProximityMixer | null = null;
   const bedrock = new BedrockWsBridge({
     host: config.mcWsHost,
     port: config.mcWsPort,
     debug: config.mcDebug,
+    isWallOcclusionEnabled: () => mixerRef?.getConfig().wallOcclusionEnabled ?? true,
+    getMaxDistance: () => mixerRef?.getConfig().maxDistance ?? 24,
   });
   const muteSync = new MuteSyncManager(bedrock, linkStore);
   const mixer = new ProximityMixer(() => ({
@@ -29,7 +32,9 @@ async function main(): Promise<void> {
     links: linkStore.getLinkMap(),
     muteStates: muteSync.getMuteStates(),
     dummy: bedrock.latestDummy,
+    occludedPairs: bedrock.latestOccludedPairs,
   }));
+  mixerRef = mixer;
 
   const coordinator = new CoordinatorBot({
     config,
@@ -158,7 +163,7 @@ async function main(): Promise<void> {
   console.log(`マイクラ /wsserver 待受: ${config.mcWsHost}:${config.mcWsPort}`);
   console.log(`管理 API 待受: http://${config.apiHost}:${api.port}/api/status`);
   console.log(
-    "操作コマンド: status / link <discordId> <mcName> / dummy spawn [name] / dummy clear / echo on|off / dist <min> <max> / uw <Hz> / cave <0..0.8> / pan <0..1> / quit\n",
+    "操作コマンド: status / link <discordId> <mcName> / dummy spawn [name] / dummy clear / echo on|off / wall on|off / dist <min> <max> / uw <Hz> / cave <0..0.8> / pan <0..1> / quit\n",
   );
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -238,6 +243,12 @@ async function main(): Promise<void> {
       const on = trimmed === "echo on";
       mixer.updateConfig({ selfEchoDebug: on });
       console.log(`[Mixer] 1人テスト用 selfEchoDebug: ${on ? "ON" : "OFF"}`);
+      return;
+    }
+    if (trimmed === "wall on" || trimmed === "wall off") {
+      const on = trimmed === "wall on";
+      mixer.updateConfig({ wallOcclusionEnabled: on });
+      console.log(`[Mixer] 壁遮蔽 (wallOcclusionEnabled): ${on ? "ON" : "OFF"}`);
       return;
     }
     if (trimmed.startsWith("dist ")) {

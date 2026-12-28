@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FRAME_SAMPLES, SAMPLE_RATE } from "../dsp/audio-dsp.js";
 import { type ListenerSink, ProximityMixer, SILENCE_OPUS } from "../mixer/proximity-mixer.js";
-import type { PlayerState, VoiceMuteState } from "../types.js";
+import { type PlayerState, type VoiceMuteState, makePairKey } from "../types.js";
 
 function makeSine(freqHz: number, amplitude = 0.5): Float32Array {
   const buf = new Float32Array(FRAME_SAMPLES);
@@ -225,4 +225,53 @@ test("ProximityMixer plays delayed self voice from dummy armor stand with pan & 
     mixer.mixSingleTick([player], links, mutes, dummyRightCave);
   }
   assert.ok(sink.encoded.length > countAfterSpeech);
+});
+
+test("ProximityMixer silences or attenuates occluded pairs when wallOcclusionEnabled is true", () => {
+  const links = new Map([
+    ["u1", "Alice"],
+    ["u2", "Bob"],
+  ]);
+  const mutes = new Map<string, VoiceMuteState>();
+  const players = [makePlayer("Alice", 0), makePlayer("Bob", 2)];
+  const occluded = new Set([makePairKey("uid-Alice", "uid-Bob")]);
+
+  // デフォルト (wallOcclusionGain: 0) では無音になる
+  const mixerSilent = new ProximityMixer(
+    () => ({ players, links, muteStates: mutes, occludedPairs: occluded }),
+    { gainSmoothMs: 1, wallOcclusionEnabled: true, wallOcclusionGain: 0 },
+  );
+  const sinkSilent = createFakeSink();
+  mixerSilent.registerListener("u2", sinkSilent);
+  for (let i = 0; i < 6; i++) {
+    mixerSilent.pushSpeakerFrame("u1", makeSine(440));
+    mixerSilent.mixSingleTick(players, links, mutes, null, occluded);
+  }
+  assert.equal(sinkSilent.encoded.length, 0);
+
+  // wallOcclusionGain: 0.25 の場合は減衰して聞こえる
+  const mixerMuffled = new ProximityMixer(
+    () => ({ players, links, muteStates: mutes, occludedPairs: occluded }),
+    { gainSmoothMs: 1, wallOcclusionEnabled: true, wallOcclusionGain: 0.25 },
+  );
+  const sinkMuffled = createFakeSink();
+  mixerMuffled.registerListener("u2", sinkMuffled);
+  for (let i = 0; i < 6; i++) {
+    mixerMuffled.pushSpeakerFrame("u1", makeSine(440));
+    mixerMuffled.mixSingleTick(players, links, mutes, null, occluded);
+  }
+  const muffledRms = pcmRms(sinkMuffled.encoded.at(-1)!);
+
+  const mixerOpen = new ProximityMixer(
+    () => ({ players, links, muteStates: mutes }),
+    { gainSmoothMs: 1, wallOcclusionEnabled: false },
+  );
+  const sinkOpen = createFakeSink();
+  mixerOpen.registerListener("u2", sinkOpen);
+  for (let i = 0; i < 6; i++) {
+    mixerOpen.pushSpeakerFrame("u1", makeSine(440));
+    mixerOpen.mixSingleTick(players, links, mutes, null, occluded);
+  }
+  const openRms = pcmRms(sinkOpen.encoded.at(-1)!);
+  assert.ok(muffledRms < openRms * 0.4, `expected muffled (${muffledRms}) < 0.4 * open (${openRms})`);
 });
