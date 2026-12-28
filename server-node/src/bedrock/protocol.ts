@@ -225,3 +225,79 @@ export function buildActionbarCommand(playerName: string, text: string): string 
   const safeText = text.replace(/[\r\n]+/g, " ").trim();
   return `title "${safeName}" actionbar ${safeText}`;
 }
+
+/**
+ * 2点間の線分上を通る中間ブロック座標を 0.5 ブロック刻みでサンプリングする。
+ * 始点・終点のブロック自身は除外する（壁際・自身の頭ブロックによる誤遮蔽防止）。
+ */
+export function sampleSegmentBlocks(a: Vec3, b: Vec3): Vec3[] {
+  const startX = Math.floor(a.x);
+  const startY = Math.floor(a.y);
+  const startZ = Math.floor(a.z);
+  const endX = Math.floor(b.x);
+  const endY = Math.floor(b.y);
+  const endZ = Math.floor(b.z);
+
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  const dist = Math.hypot(dx, dy, dz);
+  const steps = Math.ceil(dist * 2);
+  if (steps <= 1) return [];
+
+  const blocks: Vec3[] = [];
+  const seen = new Set<string>();
+  seen.add(`${startX},${startY},${startZ}`);
+  seen.add(`${endX},${endY},${endZ}`);
+
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const bx = Math.floor(a.x + dx * t);
+    const by = Math.floor(a.y + dy * t);
+    const bz = Math.floor(a.z + dz * t);
+    const key = `${bx},${by},${bz}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    blocks.push({ x: bx, y: by, z: bz });
+  }
+  return blocks;
+}
+
+function dimensionExecuteClause(dimension?: number): string {
+  switch (dimension) {
+    case 0:
+      return "in overworld ";
+    case 1:
+      return "in nether ";
+    case 2:
+      return "in the_end ";
+    default:
+      return "";
+  }
+}
+
+/**
+ * 2点間がすべて air かどうかを判定する execute コマンド列を生成する。
+ * statusCode === 0 が「遮蔽なし（見通しOK）」、非 0 が「壁あり（遮蔽）」。
+ */
+export function buildLineOfSightCommands(
+  a: Vec3,
+  b: Vec3,
+  dimension?: number,
+  chunkSize = 12,
+): string[] {
+  const blocks = sampleSegmentBlocks(a, b);
+  if (blocks.length === 0) return [];
+  const dimClause = dimensionExecuteClause(dimension);
+  const safeChunkSize = Math.max(1, Math.floor(chunkSize));
+  const commands: string[] = [];
+
+  for (let i = 0; i < blocks.length; i += safeChunkSize) {
+    const slice = blocks.slice(i, i + safeChunkSize);
+    const checks = slice
+      .map((blk) => `if block ${blk.x} ${blk.y} ${blk.z} air`)
+      .join(" ");
+    commands.push(`execute ${dimClause}${checks} run testfor @a[c=1]`);
+  }
+  return commands;
+}
