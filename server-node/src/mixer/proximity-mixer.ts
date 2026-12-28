@@ -16,6 +16,7 @@ import {
   type PlayerState,
   type RuntimeConfig,
   type VoiceMuteState,
+  makePairKey,
 } from "../types.js";
 
 export const SILENCE_OPUS = Buffer.from([0xf8, 0xff, 0xfe]);
@@ -103,6 +104,7 @@ export class ProximityMixer {
     links: ReadonlyMap<string, string>;
     muteStates: ReadonlyMap<string, VoiceMuteState>;
     dummy?: DummySpeakerState | null;
+    occludedPairs?: ReadonlySet<string>;
   };
 
   constructor(
@@ -111,6 +113,7 @@ export class ProximityMixer {
       links: ReadonlyMap<string, string>;
       muteStates: ReadonlyMap<string, VoiceMuteState>;
       dummy?: DummySpeakerState | null;
+      occludedPairs?: ReadonlySet<string>;
     },
     initialConfig: Partial<RuntimeConfig> = {},
   ) {
@@ -240,8 +243,8 @@ export class ProximityMixer {
     this.nextTickNs = process.hrtime.bigint() + frameNs;
     const loop = () => {
       if (!this.running) return;
-      const { players, links, muteStates, dummy } = this.getStateFn();
-      this.mixSingleTick(players, links, muteStates, dummy ?? null);
+      const { players, links, muteStates, dummy, occludedPairs } = this.getStateFn();
+      this.mixSingleTick(players, links, muteStates, dummy ?? null, occludedPairs);
 
       this.nextTickNs += frameNs;
       const now = process.hrtime.bigint();
@@ -268,6 +271,7 @@ export class ProximityMixer {
     links: ReadonlyMap<string, string>,
     muteStates: ReadonlyMap<string, VoiceMuteState>,
     dummy: DummySpeakerState | null = null,
+    occludedPairs?: ReadonlySet<string>,
   ): void {
     this.tickCount++;
     const playerByLowerName = new Map<string, PlayerState>();
@@ -372,6 +376,12 @@ export class ProximityMixer {
                 this.config.minDistance,
                 this.config.maxDistance,
               );
+              if (
+                this.config.wallOcclusionEnabled &&
+                occludedPairs?.has(makePairKey(listenerPlayer.uniqueId, dummy.uniqueId))
+              ) {
+                targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
+              }
               const pan = computeStereoPan(
                 listenerPlayer.position,
                 listenerPlayer.yRot,
@@ -426,6 +436,14 @@ export class ProximityMixer {
               this.config.minDistance,
               this.config.maxDistance,
             );
+            if (
+              this.config.wallOcclusionEnabled &&
+              occludedPairs?.has(
+                makePairKey(listenerPlayer.uniqueId, speakerPlayer.uniqueId),
+              )
+            ) {
+              targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
+            }
             const pan = computeStereoPan(
               listenerPlayer.position,
               listenerPlayer.yRot,
