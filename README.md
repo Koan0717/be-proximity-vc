@@ -60,10 +60,46 @@ Copy-Item .env.example .env
    - Discord でマイクをミュートすると、状態変化がログに表示されます
    - `status` … 現在の設定表示 / `quit` … 終了
 
+## 本体サーバー (MVP) の起動
+
+Step 0 が通ったら、複数 Bot・ロビー VC 自動移動・マイクラ実座標・水中フィルタ・ミュート表示・管理 API をまとめた本体サーバーを動かせます。
+
+1. `server-node/.env` に設定を記入します（`.env.example` 参照）。
+   - **2 人で遊ぶ場合**: `COORDINATOR_AS_RELAY=true`（デフォルト）なら、**司令 Bot（`DISCORD_COORDINATOR_TOKEN`）＋追加 Bot 1 体（`DISCORD_RELAY_TOKENS`）の合計 2 体**だけで動きます。
+   - **1 人テスト**: `DISCORD_RELAY_TOKENS` を空のまま起動し、ターミナルで `echo on` と打つと自分の声で距離減衰・水中こもりを試せます。
+   - Bot に必要な権限: `チャンネルの管理`（個別 VC の自動作成用）、`メンバーを移動`、`接続`、`発言`。
+2. 起動します:
+   ```powershell
+   cd server-node
+   npm start
+   ```
+3. マイクラ側から `/wsserver localhost:19131` で接続し、Discord で `/link <マイクラのプレイヤー名>` を実行したあと、ロビー VC に入ると自動で個別 VC へ移動します。
+4. 管理 API（Flutter アプリ接続用）:
+   - `GET http://127.0.0.1:8787/api/health` / `GET /api/status`
+   - `PATCH /api/config` / `PUT /api/links/:discordUserId` / `WS /api/events`
+   - `API_HOST` をローカル以外に変更する場合は `API_AUTH_TOKEN` の設定が必須です。
+
+## Flutter アプリ（Windows / iOS / Android）
+
+- **Windows（開くだけ・1 クリック起動）**: ルートフォルダの `Start-Windows-App.bat` をダブルクリックすると、Release 版アプリが起動し、初回は既存の `server-node/.env` を自動取り込み → 裏でサーバーまで自動起動します。
+- **開発起動**:
+  ```powershell
+  cd app
+  flutter pub get
+  flutter run -d windows
+  ```
+- **主な機能**:
+  - **1 人テスト（防具立てデバッグ）**: ホーム画面の「防具立てを召喚してテスト開始」で現在地に `VC_TEST` 防具立て（タグ `be_pvc_dummy`）を出し、自分の声を防具立ての位置から少し遅れて再生。距離・左右/前後・水中・洞窟を 1 人で体験できます。
+  - **洞窟エコー（リバーブ）**: 天井＋壁に囲まれた場所や地下深部を自動検出し、洞窟の反響をかけます（「音声設定」で強さ調整・強制 ON テストも可能）。
+  - **立体方向感（パン）**: 自分の向きと相手の位置から左右の聞こえ方・真後ろの頭影 attenuation を自動調整します。
+
+※ iOS / Android では「リモート (PC / VPS)」モードで接続します。
+
 ## テスト
 
 ```powershell
 cd server-node
 npm run typecheck
+npm run build
 npm test
 ```

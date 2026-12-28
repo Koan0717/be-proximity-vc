@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CaveReverb,
   FRAME_SAMPLES,
   LimiterSoftClip,
   SAMPLE_RATE,
@@ -97,6 +98,30 @@ test("UnderwaterFilter enforces hysteresis and muffles high frequencies", () => 
   const highRatio = rms(highTest) / highBefore;
 
   assert.ok(highRatio < lowRatio * 0.25, `expected high (${highRatio}) << low (${lowRatio})`);
+});
+
+test("computeStereoPan applies subtle front/back head-shadow attenuation", () => {
+  const origin = { x: 0, y: 64, z: 0 };
+  const front = computeStereoPan(origin, 0, { x: 0, y: 64, z: 6 });
+  const back = computeStereoPan(origin, 0, { x: 0, y: 64, z: -6 });
+  assert.ok(front.left > back.left);
+  assert.ok(Math.abs(back.left - 0.85) < 0.01);
+});
+
+test("CaveReverb produces audible tail after impulse stops", () => {
+  const reverb = new CaveReverb({ smoothTauMs: 1 });
+  const left = makeSine(440, FRAME_SAMPLES, 0.8);
+  const right = makeSine(440, FRAME_SAMPLES, 0.8);
+  reverb.processStereoInPlace(left, right, 0.5, 20);
+
+  let tailPeak = 0;
+  for (let i = 0; i < 8; i++) {
+    const sl = new Float32Array(FRAME_SAMPLES);
+    const sr = new Float32Array(FRAME_SAMPLES);
+    const peak = reverb.processStereoInPlace(sl, sr, 0.5, 20);
+    if (peak > tailPeak) tailPeak = peak;
+  }
+  assert.ok(tailPeak > 0.02, `expected reverb tail > 0.02, got ${tailPeak}`);
 });
 
 test("LimiterSoftClip keeps hot signals strictly within [-1, 1]", () => {
