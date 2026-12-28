@@ -1,0 +1,32 @@
+{
+  "name": "be-proximity-vc-server-node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Step 0 verification tools and Node.js relay server for be-proximity-vc",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "tsx --test src/__tests__/*.test.ts",
+    "verify:bedrock": "tsx src/verify-bedrock.ts",
+    "verify:echo": "tsx src/verify-echo.ts"
+  },
+  "dependencies": {
+    "@discordjs/opus": "^0.11.0",
+    "@discordjs/voice": "^0.19.2",
+    "@snazzah/davey": "^0.2.1",
+    "discord.js": "^14.29.0",
+    "dotenv": "^16.4.7",
+    "sodium-native": "^5.3.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
