@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import type { IncomingMessage } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import type { PlayerState } from "../types.js";
 import {
@@ -26,6 +27,19 @@ export interface BedrockWsBridgeOptions {
   positionPollMs?: number;
   underwaterPollMs?: number;
   commandTimeoutMs?: number;
+  probeDelayMs?: number;
+  debug?: boolean;
+}
+
+export interface ConnectedInfo {
+  remoteAddress: string;
+  subprotocol: string;
+}
+
+export interface DisconnectedInfo {
+  code: number;
+  reason: string;
+  lastSentCommand: string | null;
 }
 
 export class BedrockWsBridge extends EventEmitter {
@@ -34,11 +48,13 @@ export class BedrockWsBridge extends EventEmitter {
   private readonly pending = new Map<string, PendingCommand>();
   private readonly queue: Array<() => void> = [];
   private inFlight = false;
+  private lastSentCommand: string | null = null;
 
   private readonly uniqueIdToName = new Map<string, string>();
   private underwaterNames = new Set<string>();
   private players: PlayerState[] = [];
 
+  private probeTimer: NodeJS.Timeout | null = null;
   private positionTimer: NodeJS.Timeout | null = null;
   private underwaterTimer: NodeJS.Timeout | null = null;
   private positionBusy = false;
@@ -51,14 +67,18 @@ export class BedrockWsBridge extends EventEmitter {
   private readonly positionPollMs: number;
   private readonly underwaterPollMs: number;
   private readonly commandTimeoutMs: number;
+  private readonly probeDelayMs: number;
+  private readonly debug: boolean;
 
   constructor(options: BedrockWsBridgeOptions) {
     super();
     this.host = options.host;
     this.port = options.port;
-    this.positionPollMs = options.positionPollMs ?? 150;
-    this.underwaterPollMs = options.underwaterPollMs ?? 300;
+    this.positionPollMs = options.positionPollMs ?? 250;
+    this.underwaterPollMs = options.underwaterPollMs ?? 500;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 2000;
+    this.probeDelayMs = options.probeDelayMs ?? 800;
+    this.debug = options.debug ?? false;
   }
 
   get isConnected(): boolean {
@@ -72,32 +92,22 @@ export class BedrockWsBridge extends EventEmitter {
   async start(): Promise<void> {
     if (this.wss) return;
     await new Promise<void>((resolve, reject) => {
-      const wss = new WebSocketServer({ host: this.host, port: this.port });
+      const wss = new WebSocketServer({
+        host: this.host,
+        port: this.port,
+        perMessageDeflate: false,
+      });
       wss.once("listening", () => {
         this.wss = wss;
         resolve();
       });
       wss.once("error", reject);
-      wss.on("connection", (ws) => this.handleConnection(ws));
+      wss.on("connection", (ws, req) => this.handleConnection(ws, req));
     });
-
-    this.positionTimer = setInterval(() => {
-      void this.pollPositions();
-    }, this.positionPollMs);
-    this.underwaterTimer = setInterval(() => {
-      void this.pollUnderwater();
-    }, this.underwaterPollMs);
   }
 
   async stop(): Promise<void> {
-    if (this.positionTimer) {
-      clearInterval(this.positionTimer);
-      this.positionTimer = null;
-    }
-    if (this.underwaterTimer) {
-      clearInterval(this.underwaterTimer);
-      this.underwaterTimer = null;
-    }
+    this.stopPollingTimers();
     this.rejectAllPending(new Error("Bridge stopped"));
     if (this.socket) {
       this.socket.close();
@@ -107,6 +117,31 @@ export class BedrockWsBridge extends EventEmitter {
       const wss = this.wss;
       this.wss = null;
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  }
+
+  private startPollingTimers(): void {
+    this.stopPollingTimers();
+    this.positionTimer = setInterval(() => {
+      void this.pollPositions();
+    }, this.positionPollMs);
+    this.underwaterTimer = setInterval(() => {
+      void this.pollUnderwater();
+    }, this.underwaterPollMs);
+  }
+
+  private stopPollingTimers(): void {
+    if (this.probeTimer) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = null;
+    }
+    if (this.positionTimer) {
+      clearInterval(this.positionTimer);
+      this.positionTimer = null;
+    }
+    if (this.underwaterTimer) {
+      clearInterval(this.underwaterTimer);
+      this.underwaterTimer = null;
     }
   }
 
@@ -150,7 +185,12 @@ export class BedrockWsBridge extends EventEmitter {
         });
 
         this.inFlight = true;
-        this.socket.send(JSON.stringify(payload), (err) => {
+        this.lastSentCommand = commandLine;
+        const raw = JSON.stringify(payload);
+        if (this.debug) {
+          this.emit("debug", `SEND: ${raw}`);
+        }
+        this.socket.send(raw, (err) => {
           if (!err) return;
           const entry = this.pending.get(requestId);
           if (!entry) return;
@@ -175,22 +215,52 @@ export class BedrockWsBridge extends EventEmitter {
     if (next) next();
   }
 
-  private handleConnection(ws: WebSocket): void {
+  private handleConnection(ws: WebSocket, req: IncomingMessage): void {
     if (this.socket && this.socket !== ws) {
+      this.stopPollingTimers();
       this.socket.close();
       this.rejectAllPending(new Error("Replaced by a new host connection"));
     }
+    this.stopPollingTimers();
     this.socket = ws;
+    this.lastSentCommand = null;
     this.uniqueIdToName.clear();
     this.underwaterNames.clear();
     this.players = [];
-    this.emit("connected");
+
+    const remoteAddress = req.socket.remoteAddress ?? "unknown";
+    const subprotocolHeader = req.headers["sec-websocket-protocol"];
+    const subprotocol = Array.isArray(subprotocolHeader)
+      ? subprotocolHeader.join(", ")
+      : (subprotocolHeader ?? "");
+
+    const info: ConnectedInfo = { remoteAddress, subprotocol };
+    this.emit("connected", info);
+
+    if (subprotocol.includes("com.microsoft.minecraft.wsencrypt")) {
+      this.emit(
+        "warning",
+        "マイクラ側で「暗号化された WebSocket を要求する」が ON になっています。設定 → 一般 → プロフィール から OFF にしてください。",
+      );
+    }
+
+    // 接続直後のコマンド連打で切断されないよう、少し待ってから無害な list で疎通確認する
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = null;
+      if (this.socket !== ws || !this.isConnected) return;
+      void this.runInitialProbe(ws);
+    }, this.probeDelayMs);
 
     ws.on("message", (data) => {
+      const text = data.toString("utf8");
+      if (this.debug) {
+        this.emit("debug", `RECV: ${text}`);
+      }
       let parsed: BedrockCommandResponse;
       try {
-        parsed = JSON.parse(data.toString("utf8")) as BedrockCommandResponse;
+        parsed = JSON.parse(text) as BedrockCommandResponse;
       } catch {
+        this.emit("debug", `RECV(非JSON): ${text.slice(0, 120)}`);
         return;
       }
       if (parsed.header?.messagePurpose !== "commandResponse") return;
@@ -199,19 +269,53 @@ export class BedrockWsBridge extends EventEmitter {
       const pending = this.pending.get(requestId);
       if (!pending) return;
       this.pending.delete(requestId);
-      pending.resolve(parsed.body ?? {});
+
+      const body = parsed.body ?? {};
+      const statusCode = typeof body.statusCode === "number" ? body.statusCode : 0;
+      if (statusCode !== 0 && !pending.commandLine.startsWith("testfor ")) {
+        const msg =
+          typeof body.statusMessage === "string" ? body.statusMessage : "";
+        this.emit(
+          "debug",
+          `CMD_STATUS(${statusCode}): "${pending.commandLine}" ${msg}`,
+        );
+      }
+
+      pending.resolve(body);
     });
 
-    ws.on("close", () => {
+    ws.on("close", (code, reasonBuf) => {
       if (this.socket !== ws) return;
+      this.stopPollingTimers();
       this.socket = null;
       this.rejectAllPending(new Error("Minecraft host disconnected"));
-      this.emit("disconnected");
+      const disconnectInfo: DisconnectedInfo = {
+        code,
+        reason: reasonBuf.toString("utf8"),
+        lastSentCommand: this.lastSentCommand,
+      };
+      this.emit("disconnected", disconnectInfo);
     });
 
-    ws.on("error", () => {
-      // close イベント側で後始末する
+    ws.on("error", (err) => {
+      this.emit("wsError", err.message);
     });
+  }
+
+  private async runInitialProbe(ws: WebSocket): Promise<void> {
+    try {
+      const body = await this.sendCommand("list");
+      if (this.socket !== ws || !this.isConnected) return;
+      const names = parseListPlayers(body);
+      this.emit("probe", { ok: true, players: names, body });
+      this.startPollingTimers();
+    } catch (err) {
+      if (this.socket !== ws) return;
+      this.emit("probe", {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   private rejectAllPending(err: Error): void {
