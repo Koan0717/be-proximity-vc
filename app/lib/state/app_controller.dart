@@ -1,0 +1,423 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+import '../models/bridge_models.dart';
+import '../services/api_client.dart';
+import '../services/local_server_runner.dart';
+import '../services/secret_store.dart';
+
+class AppController extends ChangeNotifier {
+  AppController({
+    SecretStore? secretStore,
+    ManagementApiClient? apiClient,
+  })  : _store = secretStore ?? SecretStore(),
+        _api = apiClient ?? ManagementApiClient() {
+    _runner = LocalServerRunner(
+      onLog: _appendLog,
+      onExit: (code) {
+        _appendLog('[App] ローカルサーバーが終了しました (code=$code)');
+        _localRunning = false;
+        _disconnectEvents();
+        notifyListeners();
+      },
+    );
+  }
+
+  static const String localApiBaseUrl = 'http://127.0.0.1:8787';
+  static const int _maxLogs = 200;
+
+  final SecretStore _store;
+  final ManagementApiClient _api;
+  late final LocalServerRunner _runner;
+
+  AppSettings _settings = const AppSettings();
+  BridgeSnapshot? _snapshot;
+  WebSocketChannel? _channel;
+  StreamSubscription<dynamic>? _wsSub;
+
+  bool _initialized = false;
+  bool _busy = false;
+  bool _localRunning = false;
+  bool _connected = false;
+  String? _error;
+  final List<String> _logs = [];
+
+  AppSettings get settings => _settings;
+  BridgeSnapshot? get snapshot => _snapshot;
+  bool get initialized => _initialized;
+  bool get busy => _busy;
+  bool get localRunning => _localRunning;
+  bool get connected => _connected;
+  bool get isWindows => !kIsWeb && Platform.isWindows;
+  String? get error => _error;
+  List<String> get logs => List.unmodifiable(_logs);
+
+  String get activeBaseUrl =>
+      _settings.mode == AppMode.local ? localApiBaseUrl : _settings.remoteBaseUrl;
+  String get activeAuthToken =>
+      _settings.mode == AppMode.local ? '' : _settings.remoteAuthToken;
+
+  Future<void> init() async {
+    _settings = await _store.load();
+    if (_settings.serverNodePath.isEmpty && isWindows) {
+      final detected = SecretStore.detectServerNodeDir();
+      if (detected != null) {
+        _settings = _settings.copyWith(serverNodePath: detected);
+      }
+    }
+    _initialized = true;
+    notifyListeners();
+
+    // すでに起動中のローカルサーバーがあればそのまま接続する
+    if (_settings.mode == AppMode.local && isWindows) {
+      final alive = await _api.checkHealth(localApiBaseUrl);
+      if (alive) {
+        _appendLog('[App] すでに起動中のローカルサーバーへ接続しました');
+        await _attachToApi(localApiBaseUrl, '');
+      }
+    }
+  }
+
+  void clearError() {
+    _error = null;
+    notifyListeners();
+  }
+
+  Future<void> updateMode(AppMode mode) async {
+    if (mode == AppMode.local && !isWindows) return;
+    _settings = _settings.copyWith(mode: mode);
+    await _store.save(_settings);
+    notifyListeners();
+  }
+
+  Future<void> saveSettings(AppSettings next) async {
+    _settings = next;
+    await _store.save(_settings);
+    notifyListeners();
+  }
+
+  Future<void> startLocalServer() async {
+    if (!isWindows) {
+      _error = 'ローカル起動は Windows 版でのみ利用できます。';
+      notifyListeners();
+      return;
+    }
+    _error = null;
+    _busy = true;
+    notifyListeners();
+
+    try {
+      // 既に別ターミナルで起動中なら、それに接続だけする
+      if (await _api.checkHealth(localApiBaseUrl)) {
+        _appendLog('[App] 既存のローカルサーバー (127.0.0.1:8787) に接続しました');
+        await _attachToApi(localApiBaseUrl, '');
+        return;
+      }
+
+      final dir = SecretStore.detectServerNodeDir(_settings.serverNodePath);
+      if (dir == null) {
+        throw Exception('server-node フォルダが見つかりません。「Bot設定」でパスを指定してください。');
+      }
+
+      final envOverrides = <String, String>{
+        'API_HOST': '127.0.0.1',
+        'API_PORT': '8787',
+      };
+      final secrets = <String>[];
+
+      if (_settings.guildId.trim().isNotEmpty) {
+        envOverrides['DISCORD_GUILD_ID'] = _settings.guildId.trim();
+      }
+      if (_settings.lobbyVcId.trim().isNotEmpty) {
+        envOverrides['DISCORD_LOBBY_VC_ID'] = _settings.lobbyVcId.trim();
+      }
+      if (_settings.privateCategoryId.trim().isNotEmpty) {
+        envOverrides['DISCORD_PRIVATE_CATEGORY_ID'] =
+            _settings.privateCategoryId.trim();
+      }
+
+      if (_settings.bots.isNotEmpty) {
+        final coordinator = _settings.bots.firstWhere(
+          (b) => b.isCoordinator,
+          orElse: () => _settings.bots.first,
+        );
+        final relays = _settings.bots
+            .where((b) => b.token != coordinator.token)
+            .map((b) => b.token.trim())
+            .where((t) => t.isNotEmpty)
+            .toList();
+
+        envOverrides['DISCORD_COORDINATOR_TOKEN'] = coordinator.token.trim();
+        envOverrides['DISCORD_RELAY_TOKENS'] = relays.join(',');
+        envOverrides['COORDINATOR_AS_RELAY'] = 'true';
+        secrets.add(coordinator.token);
+        secrets.addAll(relays);
+      }
+
+      _appendLog('[App] ローカルサーバーを起動しています: $dir');
+      await _runner.start(
+        serverNodeDir: dir,
+        envOverrides: envOverrides,
+        secretsToRedact: secrets,
+      );
+      _localRunning = true;
+      notifyListeners();
+
+      // 最大 15 秒待って API が応答したら WebSocket へ接続
+      var ready = false;
+      for (var i = 0; i < 30; i++) {
+        if (!_localRunning) break;
+        if (await _api.checkHealth(localApiBaseUrl)) {
+          ready = true;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      if (!ready) {
+        throw Exception('ローカルサーバーの応答待機がタイムアウトしました。ログを確認してください。');
+      }
+      await _attachToApi(localApiBaseUrl, '');
+    } catch (e) {
+      _error = e.toString().replaceFirst('Exception: ', '');
+      _appendLog('[ERR] $_error');
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopLocalServer() async {
+    _busy = true;
+    notifyListeners();
+    try {
+      _disconnectEvents();
+      await _runner.stop();
+      _localRunning = false;
+      _connected = false;
+      _snapshot = null;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> connectRemote({
+    required String baseUrl,
+    required String authToken,
+  }) async {
+    _error = null;
+    _busy = true;
+    notifyListeners();
+
+    try {
+      _settings = _settings.copyWith(
+        mode: AppMode.remote,
+        remoteBaseUrl: baseUrl.trim(),
+        remoteAuthToken: authToken.trim(),
+      );
+      await _store.save(_settings);
+      await _attachToApi(_settings.remoteBaseUrl, _settings.remoteAuthToken);
+    } catch (e) {
+      _error = e.toString().replaceFirst('Exception: ', '');
+      _connected = false;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  void disconnect() {
+    _disconnectEvents();
+    _connected = false;
+    _snapshot = null;
+    notifyListeners();
+  }
+
+  Future<void> _attachToApi(String baseUrl, String authToken) async {
+    _disconnectEvents();
+    final snap = await _api.fetchStatus(baseUrl, authToken);
+    _snapshot = snap;
+    _connected = true;
+
+    final ch = _api.connectEvents(baseUrl, authToken);
+    _channel = ch;
+    _wsSub = ch.stream.listen(
+      (event) {
+        try {
+          final map = jsonDecode(event.toString()) as Map<String, dynamic>;
+          _snapshot = BridgeSnapshot.fromJson(map);
+          _connected = true;
+          notifyListeners();
+        } catch (_) {
+          // ignore malformed frame
+        }
+      },
+      onError: (_) {
+        _connected = false;
+        notifyListeners();
+      },
+      onDone: () {
+        _connected = false;
+        notifyListeners();
+      },
+    );
+    notifyListeners();
+  }
+
+  void _disconnectEvents() {
+    _wsSub?.cancel();
+    _wsSub = null;
+    _channel?.sink.close();
+    _channel = null;
+  }
+
+  Future<void> updateMixerConfig(Map<String, dynamic> patch) async {
+    if (!_connected) {
+      _error = 'サーバーに接続していません。';
+      notifyListeners();
+      return;
+    }
+    try {
+      final updated = await _api.updateConfig(activeBaseUrl, activeAuthToken, patch);
+      if (_snapshot != null) {
+        _snapshot = BridgeSnapshot(
+          engine: _snapshot!.engine,
+          mcConnected: _snapshot!.mcConnected,
+          players: _snapshot!.players,
+          slots: _snapshot!.slots,
+          links: _snapshot!.links,
+          muteStates: _snapshot!.muteStates,
+          config: updated,
+          stats: _snapshot!.stats,
+          updatedAt: _snapshot!.updatedAt,
+        );
+      }
+      _error = null;
+      notifyListeners();
+    } catch (e) {
+      _error = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+    }
+  }
+
+  Future<void> setPlayerLink(String discordUserId, String mcName) async {
+    if (!_connected) return;
+    try {
+      await _api.setLink(activeBaseUrl, activeAuthToken, discordUserId, mcName);
+      _error = null;
+      await _refreshStatusOnce();
+    } catch (e) {
+      _error = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+    }
+  }
+
+  Future<void> removePlayerLink(String discordUserId) async {
+    if (!_connected) return;
+    try {
+      await _api.deleteLink(activeBaseUrl, activeAuthToken, discordUserId);
+      _error = null;
+      await _refreshStatusOnce();
+    } catch (e) {
+      _error = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+    }
+  }
+
+  Future<void> _refreshStatusOnce() async {
+    try {
+      _snapshot = await _api.fetchStatus(activeBaseUrl, activeAuthToken);
+      notifyListeners();
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  Future<String> importFromDotEnv() async {
+    final dir = SecretStore.detectServerNodeDir(_settings.serverNodePath);
+    if (dir == null) {
+      throw Exception('server-node フォルダが見つかりません。');
+    }
+    final env = await SecretStore.readDotEnvFile(dir);
+    final guildId = env['DISCORD_GUILD_ID'] ?? _settings.guildId;
+    final lobbyVcId = (env['DISCORD_LOBBY_VC_ID']?.isNotEmpty == true
+            ? env['DISCORD_LOBBY_VC_ID']
+            : env['DISCORD_VOICE_CHANNEL_ID']) ??
+        _settings.lobbyVcId;
+    final privateCat = env['DISCORD_PRIVATE_CATEGORY_ID'] ?? _settings.privateCategoryId;
+
+    final coordToken = (env['DISCORD_COORDINATOR_TOKEN']?.isNotEmpty == true
+            ? env['DISCORD_COORDINATOR_TOKEN']
+            : env['DISCORD_TOKEN']) ??
+        '';
+    final relayRaw = env['DISCORD_RELAY_TOKENS'] ?? '';
+    final relayTokens = relayRaw
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    final bots = <BotEntry>[];
+    if (coordToken.isNotEmpty) {
+      bots.add(BotEntry(token: coordToken, isCoordinator: true));
+    }
+    for (final tok in relayTokens) {
+      if (tok == coordToken) continue;
+      bots.add(BotEntry(token: tok, isCoordinator: false));
+    }
+
+    _settings = _settings.copyWith(
+      serverNodePath: dir,
+      guildId: guildId,
+      lobbyVcId: lobbyVcId,
+      privateCategoryId: privateCat,
+      bots: bots.isNotEmpty ? bots : _settings.bots,
+    );
+    await _store.save(_settings);
+    notifyListeners();
+    return '.env から設定を取り込みました (Bot ${bots.length}体)';
+  }
+
+  Future<void> addOrUpdateBot(BotEntry entry) async {
+    final list = List<BotEntry>.from(_settings.bots);
+    final existingIdx = list.indexWhere((b) => b.token == entry.token);
+    if (existingIdx >= 0) {
+      list[existingIdx] = entry;
+    } else {
+      final isFirst = list.isEmpty;
+      list.add(entry.copyWith(isCoordinator: isFirst ? true : entry.isCoordinator));
+    }
+    _settings = _settings.copyWith(bots: list);
+    await _store.save(_settings);
+    notifyListeners();
+  }
+
+  Future<void> removeBotAt(int index) async {
+    final list = List<BotEntry>.from(_settings.bots);
+    if (index < 0 || index >= list.length) return;
+    final removedWasCoord = list[index].isCoordinator;
+    list.removeAt(index);
+    if (removedWasCoord && list.isNotEmpty) {
+      list[0] = list[0].copyWith(isCoordinator: true);
+    }
+    _settings = _settings.copyWith(bots: list);
+    await _store.save(_settings);
+    notifyListeners();
+  }
+
+  void _appendLog(String line) {
+    _logs.add(line);
+    if (_logs.length > _maxLogs) {
+      _logs.removeRange(0, _logs.length - _maxLogs);
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disconnectEvents();
+    super.dispose();
+  }
+}

@@ -74,10 +74,22 @@ Step 0 が通ったら、複数 Bot・ロビー VC 自動移動・マイクラ�
    npm start
    ```
 3. マイクラ側から `/wsserver localhost:19131` で接続し、Discord で `/link <マイクラのプレイヤー名>` を実行したあと、ロビー VC に入ると自動で個別 VC へ移動します。
-4. 管理 API（将来の Flutter アプリ接続用）:
+4. 管理 API（Flutter アプリ接続用）:
    - `GET http://127.0.0.1:8787/api/health` / `GET /api/status`
    - `PATCH /api/config` / `PUT /api/links/:discordUserId` / `WS /api/events`
    - `API_HOST` をローカル以外に変更する場合は `API_AUTH_TOKEN` の設定が必須です。
+
+## Flutter アプリ（Windows / iOS / Android）
+
+ボタン 1 つでのローカル起動・音声設定スライダー・プレイヤー紐付け・かんたん Bot 登録ウィザードを備えたアプリを `app/` に用意しています。
+
+```powershell
+cd app
+flutter pub get
+flutter run -d windows
+```
+
+※ iOS / Android では「リモート (PC / VPS)」モードで接続します。
 
 ## テスト
 
