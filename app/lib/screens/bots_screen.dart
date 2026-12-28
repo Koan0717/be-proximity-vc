@@ -23,7 +23,9 @@ class _BotsScreenState extends State<BotsScreen> {
 
   bool _verifying = false;
   bool _loadingDiscord = false;
-  List<DiscordGuildOption> _guilds = const [];
+
+  final Map<String, Set<String>> _botGuildIds = {};
+  final Map<String, String> _guildNames = {};
   List<DiscordChannelOption> _voiceChannels = const [];
   List<DiscordChannelOption> _categories = const [];
   String? _discordStatus;
@@ -37,7 +39,7 @@ class _BotsScreenState extends State<BotsScreen> {
     _categoryCtrl = TextEditingController(text: s.privateCategoryId);
     _serverPathCtrl = TextEditingController(text: s.serverNodePath);
 
-    if (_coordinatorToken != null) {
+    if (s.bots.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _refreshGuilds());
     }
   }
@@ -62,11 +64,38 @@ class _BotsScreenState extends State<BotsScreen> {
     return coord.token.trim().isEmpty ? null : coord.token.trim();
   }
 
+  int _joinedCountForGuild(String guildId) {
+    var count = 0;
+    for (final bot in widget.controller.settings.bots) {
+      if (_botGuildIds[bot.token]?.contains(guildId) == true) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  List<String> _allKnownGuildIds() {
+    final ids = <String>{..._guildNames.keys};
+    final current = widget.controller.settings.guildId.trim();
+    if (current.isNotEmpty) ids.add(current);
+    return ids.toList();
+  }
+
+  bool _isBotOnline(BotEntry bot, int index) {
+    final slots = widget.controller.snapshot?.slots;
+    if (slots == null) return false;
+    if (bot.clientId.isNotEmpty) {
+      return slots.any((s) => s.botId == bot.clientId);
+    }
+    return index < slots.length && slots[index].botId.isNotEmpty;
+  }
+
   Future<void> _refreshGuilds() async {
-    final token = _coordinatorToken;
-    if (token == null) {
+    final bots = widget.controller.settings.bots;
+    if (bots.isEmpty) {
       setState(() {
-        _guilds = const [];
+        _botGuildIds.clear();
+        _guildNames.clear();
         _voiceChannels = const [];
         _categories = const [];
         _discordStatus = '先に Bot トークンを追加するとサーバー一覧が自動で表示されます。';
@@ -78,56 +107,97 @@ class _BotsScreenState extends State<BotsScreen> {
       _loadingDiscord = true;
       _discordStatus = null;
     });
-    try {
-      final guilds = await DiscordBotHelper.fetchBotGuilds(token);
-      if (!mounted) return;
-      setState(() => _guilds = guilds);
 
-      if (guilds.isEmpty) {
+    try {
+      final nextBotGuilds = <String, Set<String>>{};
+      final nextNames = <String, String>{};
+      final errors = <String>[];
+
+      await Future.wait(
+        bots.map((bot) async {
+          try {
+            final guilds = await DiscordBotHelper.fetchBotGuilds(bot.token);
+            nextBotGuilds[bot.token] = guilds.map((g) => g.id).toSet();
+            for (final g in guilds) {
+              nextNames[g.id] = g.name;
+            }
+          } catch (e) {
+            nextBotGuilds[bot.token] = <String>{};
+            errors.add(e.toString().replaceFirst('Exception: ', ''));
+          }
+        }),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _botGuildIds
+          ..clear()
+          ..addAll(nextBotGuilds);
+        _guildNames
+          ..clear()
+          ..addAll(nextNames);
+      });
+
+      if (nextNames.isEmpty) {
         setState(() {
           _voiceChannels = const [];
           _categories = const [];
-          _discordStatus = 'この Bot はまだどのサーバーにも参加していません。「招待」ボタンから参加させて再読込してください。';
+          _discordStatus = errors.isNotEmpty
+              ? errors.first
+              : 'どの Bot もまだサーバーに参加していません。「招待」ボタンから参加させて再読込してください。';
         });
         return;
       }
 
       var targetGuildId = widget.controller.settings.guildId.trim();
-      if (!guilds.any((g) => g.id == targetGuildId)) {
-        targetGuildId = guilds.first.id;
+      if (!nextNames.containsKey(targetGuildId)) {
+        targetGuildId = nextNames.keys.first;
         _guildCtrl.text = targetGuildId;
         await widget.controller.saveSettings(
           widget.controller.settings.copyWith(guildId: targetGuildId),
         );
       }
-      await _loadChannels(token, targetGuildId);
-    } catch (e) {
-      if (!mounted) return;
-      setState(
-        () => _discordStatus = e.toString().replaceFirst('Exception: ', ''),
-      );
+
+      final coordToken = _coordinatorToken;
+      if (coordToken != null &&
+          _botGuildIds[coordToken]?.contains(targetGuildId) == true) {
+        await _loadChannels(coordToken, targetGuildId);
+      } else {
+        setState(() {
+          _voiceChannels = const [];
+          _categories = const [];
+          _discordStatus = '司令 Bot がこのサーバーに未参加のため、VC 一覧を取得できません。「招待」から参加させてください。';
+        });
+      }
     } finally {
       if (mounted) setState(() => _loadingDiscord = false);
     }
   }
 
   Future<void> _loadChannels(String token, String guildId) async {
-    final channels = await DiscordBotHelper.fetchGuildChannels(token, guildId);
-    if (!mounted) return;
-    final voices = channels.where((c) => c.isVoice).toList();
-    final cats = channels.where((c) => c.isCategory).toList();
+    try {
+      final channels = await DiscordBotHelper.fetchGuildChannels(token, guildId);
+      if (!mounted) return;
+      final voices = channels.where((c) => c.isVoice).toList();
+      final cats = channels.where((c) => c.isCategory).toList();
 
-    setState(() {
-      _voiceChannels = voices;
-      _categories = cats;
-      _discordStatus = null;
-    });
+      setState(() {
+        _voiceChannels = voices;
+        _categories = cats;
+        _discordStatus = null;
+      });
 
-    final currentLobby = widget.controller.settings.lobbyVcId.trim();
-    if (voices.isNotEmpty && !voices.any((v) => v.id == currentLobby)) {
-      _lobbyCtrl.text = voices.first.id;
-      await widget.controller.saveSettings(
-        widget.controller.settings.copyWith(lobbyVcId: voices.first.id),
+      final currentLobby = widget.controller.settings.lobbyVcId.trim();
+      if (voices.isNotEmpty && !voices.any((v) => v.id == currentLobby)) {
+        _lobbyCtrl.text = voices.first.id;
+        await widget.controller.saveSettings(
+          widget.controller.settings.copyWith(lobbyVcId: voices.first.id),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _discordStatus = e.toString().replaceFirst('Exception: ', ''),
       );
     }
   }
@@ -164,7 +234,7 @@ class _BotsScreenState extends State<BotsScreen> {
         ),
       );
       _newTokenCtrl.clear();
-      _showMsg('Bot を登録しました: ${info.displayName}');
+      _showMsg('Bot を登録して全 Bot の再起動を開始しました: ${info.displayName}');
       await _refreshGuilds();
     } catch (e) {
       _showMsg(e.toString().replaceFirst('Exception: ', ''));
@@ -200,8 +270,10 @@ class _BotsScreenState extends State<BotsScreen> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final bots = c.settings.bots;
-    final selectedGuild =
-        _guilds.any((g) => g.id == c.settings.guildId) ? c.settings.guildId : null;
+    final allGuildIds = _allKnownGuildIds();
+    final selectedGuild = allGuildIds.contains(c.settings.guildId)
+        ? c.settings.guildId
+        : null;
     final selectedLobby = _voiceChannels.any((v) => v.id == c.settings.lobbyVcId)
         ? c.settings.lobbyVcId
         : null;
@@ -209,6 +281,9 @@ class _BotsScreenState extends State<BotsScreen> {
         _categories.any((cat) => cat.id == c.settings.privateCategoryId)
             ? c.settings.privateCategoryId
             : '';
+
+    final selectedJoinedCount =
+        selectedGuild != null ? _joinedCountForGuild(selectedGuild) : 0;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -233,6 +308,12 @@ class _BotsScreenState extends State<BotsScreen> {
                       icon: const Icon(Icons.refresh, size: 18),
                       label: Text(_loadingDiscord ? '取得中...' : 'サーバー/VC を再読込'),
                     ),
+                    if (c.isWindows && c.settings.mode == AppMode.local)
+                      OutlinedButton.icon(
+                        onPressed: c.busy ? null : c.restartLocalServer,
+                        icon: const Icon(Icons.restart_alt, size: 18),
+                        label: const Text('全 Bot を再起動'),
+                      ),
                     if (c.isWindows)
                       OutlinedButton.icon(
                         onPressed: () async {
@@ -263,85 +344,132 @@ class _BotsScreenState extends State<BotsScreen> {
                   ),
                 ],
                 const SizedBox(height: 12),
-                if (_guilds.isNotEmpty) ...[
+                if (allGuildIds.isNotEmpty) ...[
                   DropdownButtonFormField<String>(
                     initialValue: selectedGuild,
                     decoration: const InputDecoration(
-                      labelText: 'サーバーを選択（Bot 参加済み）',
+                      labelText: 'サーバーを選択（加入状況つき）',
                       border: OutlineInputBorder(),
                     ),
-                    items: _guilds
-                        .map(
-                          (g) => DropdownMenuItem(
-                            value: g.id,
-                            child: Text(g.name),
-                          ),
-                        )
-                        .toList(),
+                    items: allGuildIds.map((gid) {
+                      final name = _guildNames[gid] ?? gid;
+                      final joined = _joinedCountForGuild(gid);
+                      final total = bots.length;
+                      final badge = total == 0 || joined == 0
+                          ? '❌ 未参加'
+                          : (joined == total
+                              ? '✅ 全 $joined/$total 体参加済み'
+                              : '⚠️ $joined/$total 体のみ参加');
+                      return DropdownMenuItem(
+                        value: gid,
+                        child: Text('$badge ・ $name'),
+                      );
+                    }).toList(),
                     onChanged: (val) async {
                       if (val == null) return;
                       _guildCtrl.text = val;
                       await c.saveSettings(c.settings.copyWith(guildId: val));
                       final tok = _coordinatorToken;
-                      if (tok != null) {
+                      if (tok != null &&
+                          _botGuildIds[tok]?.contains(val) == true) {
                         setState(() => _loadingDiscord = true);
                         try {
                           await _loadChannels(tok, val);
                         } finally {
                           if (mounted) setState(() => _loadingDiscord = false);
                         }
+                      } else {
+                        setState(() {
+                          _voiceChannels = const [];
+                          _categories = const [];
+                        });
                       }
                     },
                   ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedLobby,
-                    decoration: const InputDecoration(
-                      labelText: '振り分け VC（みんなに入ってもらう VC）',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: _voiceChannels
-                        .map(
-                          (v) => DropdownMenuItem(
-                            value: v.id,
-                            child: Text('🔊 ${v.name}'),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (val) async {
-                      if (val == null) return;
-                      _lobbyCtrl.text = val;
-                      await c.saveSettings(c.settings.copyWith(lobbyVcId: val));
-                      _showMsg('振り分け VC を保存しました');
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedCategory,
-                    decoration: const InputDecoration(
-                      labelText: '個別 VC を作るカテゴリ（任意）',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem(
-                        value: '',
-                        child: Text('振り分け VC と同じカテゴリ（自動）'),
-                      ),
-                      ..._categories.map(
-                        (cat) => DropdownMenuItem(
-                          value: cat.id,
-                          child: Text('📁 ${cat.name}'),
+                  if (selectedGuild != null && bots.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Icon(
+                          selectedJoinedCount == bots.length
+                              ? Icons.check_circle
+                              : Icons.warning_amber_rounded,
+                          size: 16,
+                          color: selectedJoinedCount == bots.length
+                              ? Colors.greenAccent
+                              : Colors.amberAccent,
                         ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            selectedJoinedCount == bots.length
+                                ? '登録済み Bot 全 ${bots.length} 体がこのサーバーに参加しています。'
+                                : selectedJoinedCount == 0
+                                    ? 'このサーバーにはまだ Bot が参加していません。「招待」から追加してください。'
+                                    : '未参加の Bot が ${bots.length - selectedJoinedCount} 体あります。下の「招待」ボタンから参加させてください。',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: selectedJoinedCount == bots.length
+                                  ? Colors.greenAccent
+                                  : Colors.amberAccent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  if (_voiceChannels.isNotEmpty)
+                    DropdownButtonFormField<String>(
+                      initialValue: selectedLobby,
+                      decoration: const InputDecoration(
+                        labelText: '振り分け VC（みんなに入ってもらう VC）',
+                        border: OutlineInputBorder(),
                       ),
-                    ],
-                    onChanged: (val) async {
-                      final safe = val ?? '';
-                      _categoryCtrl.text = safe;
-                      await c.saveSettings(
-                        c.settings.copyWith(privateCategoryId: safe),
-                      );
-                    },
-                  ),
+                      items: _voiceChannels
+                          .map(
+                            (v) => DropdownMenuItem(
+                              value: v.id,
+                              child: Text('🔊 ${v.name}'),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (val) async {
+                        if (val == null) return;
+                        _lobbyCtrl.text = val;
+                        await c.saveSettings(c.settings.copyWith(lobbyVcId: val));
+                        _showMsg('振り分け VC を保存しました');
+                      },
+                    ),
+                  if (_voiceChannels.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: selectedCategory,
+                      decoration: const InputDecoration(
+                        labelText: '個別 VC を作るカテゴリ（任意）',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                          value: '',
+                          child: Text('振り分け VC と同じカテゴリ（自動）'),
+                        ),
+                        ..._categories.map(
+                          (cat) => DropdownMenuItem(
+                            value: cat.id,
+                            child: Text('📁 ${cat.name}'),
+                          ),
+                        ),
+                      ],
+                      onChanged: (val) async {
+                        final safe = val ?? '';
+                        _categoryCtrl.text = safe;
+                        await c.saveSettings(
+                          c.settings.copyWith(privateCategoryId: safe),
+                        );
+                      },
+                    ),
+                  ],
                 ],
                 const SizedBox(height: 8),
                 ExpansionTile(
@@ -389,8 +517,8 @@ class _BotsScreenState extends State<BotsScreen> {
                   const SizedBox(height: 4),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('アプリ起動時に自動でサーバーを起動する（Windows）'),
-                    subtitle: const Text('開くだけでそのまま使えるようにします'),
+                    title: const Text('アプリ起動時に全 Bot を自動で起動する（Windows）'),
+                    subtitle: const Text('親 Bot だけでなく 2 体目以降も一緒に立ち上げます'),
                     value: c.settings.autoStartLocal,
                     onChanged: (v) async {
                       await c.saveSettings(
@@ -435,7 +563,7 @@ class _BotsScreenState extends State<BotsScreen> {
                   '同時接続できる最大人数 = 登録した Bot の数です。\n'
                   '① 下のボタンで作成ページを開く（おすすめ名も自動コピー）\n'
                   '② New Application → Bot → Reset Token でコピー\n'
-                  '③ トークンを検証して追加 → 「招待」でサーバーに参加 → 上の「サーバー/VC を再読込」！',
+                  '③ トークンを検証して追加すると自動で再起動してオンラインになります。',
                   style: TextStyle(fontSize: 13, color: Colors.white70),
                 ),
                 const SizedBox(height: 12),
@@ -483,6 +611,10 @@ class _BotsScreenState extends State<BotsScreen> {
                 else
                   ...List.generate(bots.length, (i) {
                     final b = bots[i];
+                    final isJoined = selectedGuild != null &&
+                        _botGuildIds[b.token]?.contains(selectedGuild) == true;
+                    final joinChecked = _botGuildIds.containsKey(b.token);
+                    final isOnline = _isBotOnline(b, i);
                     return ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: CircleAvatar(child: Text('${i + 1}')),
@@ -491,8 +623,53 @@ class _BotsScreenState extends State<BotsScreen> {
                             ? b.username
                             : 'Bot #${i + 1}（未検証）',
                       ),
-                      subtitle: Text(
-                        '${b.isCoordinator ? "司令兼中継" : "中継専用"} / ${b.maskedToken}',
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${b.isCoordinator ? "司令兼中継" : "中継専用"} / ${b.maskedToken}',
+                          ),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                avatar: Icon(
+                                  isOnline
+                                      ? Icons.circle
+                                      : Icons.circle_outlined,
+                                  size: 12,
+                                  color: isOnline
+                                      ? Colors.greenAccent
+                                      : Colors.grey,
+                                ),
+                                label: Text(
+                                  isOnline ? 'オンライン' : 'オフライン',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                              if (selectedGuild != null && joinChecked)
+                                Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  avatar: Icon(
+                                    isJoined
+                                        ? Icons.check_circle
+                                        : Icons.warning_amber_rounded,
+                                    size: 14,
+                                    color: isJoined
+                                        ? Colors.greenAccent
+                                        : Colors.amberAccent,
+                                  ),
+                                  label: Text(
+                                    isJoined ? 'サーバー参加済み' : '未参加（招待が必要）',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
                       ),
                       trailing: Wrap(
                         spacing: 4,

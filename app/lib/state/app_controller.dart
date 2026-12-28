@@ -83,17 +83,29 @@ class AppController extends ChangeNotifier {
     _initialized = true;
     notifyListeners();
 
-    // すでに起動中のローカルサーバーがあれば接続、なければ autoStartLocal が ON なら自動起動
+    // すでに起動中のローカルサーバーがあれば Bot 数一致を確認（不一致なら再起動して全 Bot を起動）
     if (_settings.mode == AppMode.local && isWindows) {
       final alive = await _api.checkHealth(localApiBaseUrl);
       if (alive) {
-        _appendLog('[App] すでに起動中のローカルサーバーへ接続しました');
-        await _attachToApi(localApiBaseUrl, '');
+        try {
+          final snap = await _api.fetchStatus(localApiBaseUrl, '');
+          if (_settings.bots.isEmpty || snap.slots.length == _settings.bots.length) {
+            _appendLog('[App] すでに起動中のローカルサーバーへ接続しました');
+            await _attachToApi(localApiBaseUrl, '');
+          } else {
+            _appendLog(
+              '[App] Bot数の変化を検出 (${snap.slots.length} -> ${_settings.bots.length}体)。全 Bot で再起動します',
+            );
+            await startLocalServer(forceRestart: true);
+          }
+        } catch (_) {
+          await startLocalServer(forceRestart: true);
+        }
       } else if (_settings.autoStartLocal &&
           _settings.guildId.trim().isNotEmpty &&
           _settings.lobbyVcId.trim().isNotEmpty &&
           _settings.bots.isNotEmpty) {
-        _appendLog('[App] アプリ起動にあわせてローカルサーバーを自動起動します');
+        _appendLog('[App] アプリ起動にあわせて全 Bot (${_settings.bots.length}体) を起動します');
         await startLocalServer();
       }
     }
@@ -117,7 +129,9 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> startLocalServer() async {
+  Future<void> restartLocalServer() => startLocalServer(forceRestart: true);
+
+  Future<void> startLocalServer({bool forceRestart = false}) async {
     if (!isWindows) {
       _error = 'ローカル起動は Windows 版でのみ利用できます。';
       notifyListeners();
@@ -128,11 +142,46 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      // 既に別ターミナルで起動中なら、それに接続だけする
+      // 既に起動中のサーバーがある場合、Bot数が一致していて強制再起動でなければそのまま接続
       if (await _api.checkHealth(localApiBaseUrl)) {
-        _appendLog('[App] 既存のローカルサーバー (127.0.0.1:8787) に接続しました');
-        await _attachToApi(localApiBaseUrl, '');
-        return;
+        var shouldRestart = forceRestart;
+        if (!shouldRestart && _settings.bots.isNotEmpty) {
+          try {
+            final snap = await _api.fetchStatus(localApiBaseUrl, '');
+            if (snap.slots.length != _settings.bots.length) {
+              shouldRestart = true;
+            }
+          } catch (_) {
+            shouldRestart = true;
+          }
+        }
+
+        if (!shouldRestart) {
+          _appendLog('[App] 既存のローカルサーバー (127.0.0.1:8787) に接続しました');
+          await _attachToApi(localApiBaseUrl, '');
+          return;
+        }
+
+        _appendLog('[App] Bot構成を反映するためローカルサーバーを再起動しています...');
+        _disconnectEvents();
+        if (_runner.isRunning) {
+          await _runner.stop();
+        } else {
+          try {
+            await _api.requestShutdown(localApiBaseUrl, '');
+          } catch (_) {
+            // 古いサーバーで shutdown 未対応の場合はそのまま待機チェックへ
+          }
+        }
+        for (var i = 0; i < 20; i++) {
+          if (!await _api.checkHealth(localApiBaseUrl)) break;
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+        if (await _api.checkHealth(localApiBaseUrl)) {
+          throw Exception(
+            '起動中の古いサーバーを終了できませんでした。先に別ウィンドウのサーバーを閉じてからもう一度お試しください。',
+          );
+        }
       }
 
       final dir = SecretStore.detectServerNodeDir(_settings.serverNodePath);
@@ -212,7 +261,15 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     try {
       _disconnectEvents();
-      await _runner.stop();
+      if (_runner.isRunning) {
+        await _runner.stop();
+      } else if (_connected && _settings.mode == AppMode.local) {
+        try {
+          await _api.requestShutdown(localApiBaseUrl, '');
+        } catch (_) {
+          // ignore
+        }
+      }
       _localRunning = false;
       _connected = false;
       _snapshot = null;
@@ -447,6 +504,15 @@ class AppController extends ChangeNotifier {
     _settings = _settings.copyWith(bots: list);
     await _store.save(_settings);
     notifyListeners();
+
+    // 追加した Bot もすぐオンラインにするため、ローカル設定が揃っていれば自動再起動
+    if (isWindows &&
+        _settings.mode == AppMode.local &&
+        _settings.guildId.trim().isNotEmpty &&
+        _settings.lobbyVcId.trim().isNotEmpty &&
+        (_localRunning || _connected || _settings.autoStartLocal)) {
+      await restartLocalServer();
+    }
   }
 
   Future<void> removeBotAt(int index) async {
@@ -460,6 +526,15 @@ class AppController extends ChangeNotifier {
     _settings = _settings.copyWith(bots: list);
     await _store.save(_settings);
     notifyListeners();
+
+    if (isWindows &&
+        _settings.mode == AppMode.local &&
+        list.isNotEmpty &&
+        _settings.guildId.trim().isNotEmpty &&
+        _settings.lobbyVcId.trim().isNotEmpty &&
+        (_localRunning || _connected)) {
+      await restartLocalServer();
+    }
   }
 
   void _appendLog(String line) {
@@ -473,6 +548,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disconnectEvents();
+    unawaited(_runner.stop());
     super.dispose();
   }
 }

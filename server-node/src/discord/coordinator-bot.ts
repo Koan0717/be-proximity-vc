@@ -100,6 +100,7 @@ export class CoordinatorBot {
     return this.slots.map((slot) => ({
       index: slot.index,
       botId: slot.bot.botId,
+      botTag: slot.bot.botTag,
       channelId: slot.channelId,
       channelName: slot.channelName,
       assignedUserId: slot.assignedUserId,
@@ -132,9 +133,16 @@ export class CoordinatorBot {
         : new RelayBot({ token });
       await relay.login();
       this.relayBots.push(relay);
+      const idx = this.relayBots.length;
       console.log(
-        `[Relay] Bot #${this.relayBots.length} 準備完了 (id=${relay.botId}${reuseCoordinator ? ", coordinator兼用" : ""})`,
+        `[Relay] Bot #${idx} オンライン: ${relay.botTag || relay.botId} (id=${relay.botId}${reuseCoordinator ? ", 司令兼用" : ""})`,
       );
+      const joined = await relay.isInGuild(this.config.guildId);
+      if (!joined) {
+        console.warn(
+          `[Relay 警告] Bot #${idx} (${relay.botTag || relay.botId}) はまだこのサーバーに未参加です。アプリの「招待」ボタンから参加させてください。`,
+        );
+      }
     }
 
     await this.enqueueRest(() => this.setupVcPoolAndLobby());

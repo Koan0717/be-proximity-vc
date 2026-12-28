@@ -13,6 +13,7 @@ export interface ManagementApiDeps {
   deleteLink: (discordUserId: string) => Promise<boolean>;
   spawnDummy?: (playerName?: string) => Promise<string>;
   clearDummy?: () => Promise<void>;
+  requestShutdown?: () => Promise<void>;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -244,6 +245,19 @@ export class ManagementApiServer {
           error: err instanceof Error ? err.message : "Invalid JSON",
         });
       }
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/control/shutdown") {
+      if (!this.deps.requestShutdown) {
+        sendJson(res, 501, { error: "Shutdown not supported" });
+        return;
+      }
+      sendJson(res, 200, { ok: true });
+      const fn = this.deps.requestShutdown;
+      setTimeout(() => {
+        void fn();
+      }, 50);
       return;
     }
 

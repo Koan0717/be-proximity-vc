@@ -72,6 +72,20 @@ export class RelayBot implements ListenerSink {
     return this.botIdValue || this.client.user?.id || "";
   }
 
+  get botTag(): string {
+    return this.client.user?.tag ?? "";
+  }
+
+  async isInGuild(guildId: string): Promise<boolean> {
+    if (this.client.guilds.cache.has(guildId)) return true;
+    try {
+      await this.client.guilds.fetch(guildId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   get isConnected(): boolean {
     return (
       this.connection !== null &&

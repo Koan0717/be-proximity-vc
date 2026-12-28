@@ -6,6 +6,7 @@ import { DEFAULT_MIXER_CONFIG, type RuntimeConfig } from "../types.js";
 test("ManagementApiServer enforces auth, validates config, and manages links", async () => {
   let config: RuntimeConfig = { ...DEFAULT_MIXER_CONFIG, selfEchoDebug: false };
   const links: Record<string, string> = {};
+  let shutdownCalled = false;
 
   const api = new ManagementApiServer({
     host: "127.0.0.1",
@@ -37,6 +38,9 @@ test("ManagementApiServer enforces auth, validates config, and manages links", a
     },
     spawnDummy: async (name) => name ?? "Steve",
     clearDummy: async () => undefined,
+    requestShutdown: async () => {
+      shutdownCalled = true;
+    },
   });
 
   await api.start();
@@ -112,6 +116,21 @@ test("ManagementApiServer enforces auth, validates config, and manages links", a
     });
     assert.equal(clearRes.status, 200);
     assert.deepEqual(await clearRes.json(), { ok: true });
+
+    // shutdown は認証必須
+    const unauthShutdown = await fetch(`${base}/api/control/shutdown`, {
+      method: "POST",
+    });
+    assert.equal(unauthShutdown.status, 401);
+    assert.equal(shutdownCalled, false);
+
+    const okShutdown = await fetch(`${base}/api/control/shutdown`, {
+      method: "POST",
+      headers: authHeaders,
+    });
+    assert.equal(okShutdown.status, 200);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(shutdownCalled, true);
   } finally {
     await api.stop();
   }
