@@ -1,11 +1,16 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
-import type { PlayerState } from "../types.js";
+import type { DummySpeakerState, PlayerState } from "../types.js";
 import {
   type BedrockCommandResponse,
+  DUMMY_NAME,
   buildActionbarCommand,
+  buildCaveCommands,
+  buildClearDummyCommands,
+  buildQueryDummyCommands,
   buildQueryTargetForPlayerCommand,
+  buildSpawnDummyCommands,
   buildUnderwaterCommands,
   createCommandRequest,
   parseListPlayers,
@@ -25,6 +30,7 @@ export interface BedrockWsBridgeOptions {
   port: number;
   positionPollMs?: number;
   underwaterPollMs?: number;
+  cavePollMs?: number;
   commandTimeoutMs?: number;
   probeDelayMs?: number;
   debug?: boolean;
@@ -51,13 +57,17 @@ export class BedrockWsBridge extends EventEmitter {
 
   private readonly uniqueIdToName = new Map<string, string>();
   private underwaterUniqueIds = new Set<string>();
+  private caveUniqueIds = new Set<string>();
   private players: PlayerState[] = [];
+  private dummy: DummySpeakerState | null = null;
 
   private probeTimer: NodeJS.Timeout | null = null;
   private positionTimer: NodeJS.Timeout | null = null;
   private underwaterTimer: NodeJS.Timeout | null = null;
+  private caveTimer: NodeJS.Timeout | null = null;
   private positionBusy = false;
   private underwaterBusy = false;
+  private caveBusy = false;
   private resolveBusy = false;
   private lastResolveAttemptAt = 0;
 
@@ -65,6 +75,7 @@ export class BedrockWsBridge extends EventEmitter {
   private readonly port: number;
   private readonly positionPollMs: number;
   private readonly underwaterPollMs: number;
+  private readonly cavePollMs: number;
   private readonly commandTimeoutMs: number;
   private readonly probeDelayMs: number;
   private readonly debug: boolean;
@@ -75,6 +86,7 @@ export class BedrockWsBridge extends EventEmitter {
     this.port = options.port;
     this.positionPollMs = options.positionPollMs ?? 250;
     this.underwaterPollMs = options.underwaterPollMs ?? 500;
+    this.cavePollMs = options.cavePollMs ?? 1000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 2000;
     this.probeDelayMs = options.probeDelayMs ?? 800;
     this.debug = options.debug ?? false;
@@ -86,6 +98,10 @@ export class BedrockWsBridge extends EventEmitter {
 
   get latestPlayers(): PlayerState[] {
     return this.players;
+  }
+
+  get latestDummy(): DummySpeakerState | null {
+    return this.dummy;
   }
 
   async start(): Promise<void> {
@@ -127,6 +143,9 @@ export class BedrockWsBridge extends EventEmitter {
     this.underwaterTimer = setInterval(() => {
       void this.pollUnderwater();
     }, this.underwaterPollMs);
+    this.caveTimer = setInterval(() => {
+      void this.pollCaves();
+    }, this.cavePollMs);
   }
 
   private stopPollingTimers(): void {
@@ -141,6 +160,10 @@ export class BedrockWsBridge extends EventEmitter {
     if (this.underwaterTimer) {
       clearInterval(this.underwaterTimer);
       this.underwaterTimer = null;
+    }
+    if (this.caveTimer) {
+      clearInterval(this.caveTimer);
+      this.caveTimer = null;
     }
   }
 
@@ -208,6 +231,27 @@ export class BedrockWsBridge extends EventEmitter {
     await this.sendCommand(buildActionbarCommand(playerName, text));
   }
 
+  async spawnDebugDummy(playerName: string): Promise<void> {
+    if (!this.isConnected) {
+      throw new Error("マイクラワールドが接続されていません。");
+    }
+    for (const cmd of buildSpawnDummyCommands(playerName)) {
+      await this.sendCommand(cmd);
+    }
+    await this.pollPositions();
+  }
+
+  async clearDebugDummy(): Promise<void> {
+    if (!this.isConnected) {
+      this.dummy = null;
+      return;
+    }
+    for (const cmd of buildClearDummyCommands()) {
+      await this.sendCommand(cmd);
+    }
+    this.dummy = null;
+  }
+
   private pumpQueue(): void {
     if (this.inFlight) return;
     const next = this.queue.shift();
@@ -225,7 +269,9 @@ export class BedrockWsBridge extends EventEmitter {
     this.lastSentCommand = null;
     this.uniqueIdToName.clear();
     this.underwaterUniqueIds.clear();
+    this.caveUniqueIds.clear();
     this.players = [];
+    this.dummy = null;
 
     const remoteAddress = req.socket.remoteAddress ?? "unknown";
     const subprotocolHeader = req.headers["sec-websocket-protocol"];
@@ -273,7 +319,10 @@ export class BedrockWsBridge extends EventEmitter {
       const statusCode = typeof body.statusCode === "number" ? body.statusCode : 0;
       const isExpectedEmptySelector =
         pending.commandLine.startsWith("testfor ") ||
-        pending.commandLine === "querytarget @a[tag=uw]";
+        pending.commandLine.startsWith("tag @e[type=armor_stand") ||
+        pending.commandLine.startsWith("kill @e[type=armor_stand") ||
+        pending.commandLine.startsWith("querytarget @a[tag=") ||
+        pending.commandLine.startsWith("querytarget @e[type=armor_stand");
       if (statusCode !== 0 && !isExpectedEmptySelector) {
         const msg =
           typeof body.statusMessage === "string" ? body.statusMessage : "";
@@ -355,11 +404,33 @@ export class BedrockWsBridge extends EventEmitter {
           yRot: entry.yRot,
           dimension: entry.dimension,
           isUnderwater: this.underwaterUniqueIds.has(entry.uniqueId),
+          inCave: this.caveUniqueIds.has(entry.uniqueId),
           updatedAt: now,
         };
       });
 
       this.players = nextPlayers;
+
+      // 名札 VC_TEST またはタグ be_pvc_dummy の防具立てを自動検出
+      const dummyCmds = buildQueryDummyCommands();
+      await this.sendCommand(dummyCmds[0]);
+      const dummyBody = await this.sendCommand(dummyCmds[1]);
+      const dummyEntries = parseQueryTargetDetails(dummyBody.details);
+      if (dummyEntries.length > 0) {
+        const first = dummyEntries[0];
+        this.dummy = {
+          uniqueId: first.uniqueId,
+          name: DUMMY_NAME,
+          position: first.position,
+          dimension: first.dimension,
+          isUnderwater: this.underwaterUniqueIds.has(first.uniqueId),
+          inCave: this.caveUniqueIds.has(first.uniqueId),
+          updatedAt: now,
+        };
+      } else {
+        this.dummy = null;
+      }
+
       this.emit("players", nextPlayers);
     } catch {
       // 切断・タイムアウト時は次周期で再試行
@@ -393,16 +464,53 @@ export class BedrockWsBridge extends EventEmitter {
     this.underwaterBusy = true;
     try {
       const commands = buildUnderwaterCommands();
-      let lastBody: Record<string, unknown> = {};
-      for (const cmd of commands) {
-        lastBody = await this.sendCommand(cmd);
+      const nextUw = new Set<string>();
+      for (let i = 0; i < commands.length; i++) {
+        const body = await this.sendCommand(commands[i]);
+        if (i >= commands.length - 2) {
+          for (const e of parseQueryTargetDetails(body.details)) {
+            nextUw.add(e.uniqueId);
+          }
+        }
       }
-      const uwEntries = parseQueryTargetDetails(lastBody.details);
-      this.underwaterUniqueIds = new Set(uwEntries.map((e) => e.uniqueId));
+      this.underwaterUniqueIds = nextUw;
     } catch {
       // 切断・タイムアウト時は次周期で再試行
     } finally {
       this.underwaterBusy = false;
+    }
+  }
+
+  private async pollCaves(): Promise<void> {
+    if (!this.isConnected || this.caveBusy) return;
+    this.caveBusy = true;
+    try {
+      const commands = buildCaveCommands();
+      const len = commands.length;
+      const results: Record<string, unknown>[] = [];
+      for (const cmd of commands) {
+        results.push(await this.sendCommand(cmd));
+      }
+
+      const roofPlayers = parseQueryTargetDetails(results[len - 4]?.details);
+      const enclosedPlayers = parseQueryTargetDetails(results[len - 3]?.details);
+      const roofDummies = parseQueryTargetDetails(results[len - 2]?.details);
+      const enclosedDummies = parseQueryTargetDetails(results[len - 1]?.details);
+
+      const nextCaves = new Set<string>();
+      for (const e of enclosedPlayers) nextCaves.add(e.uniqueId);
+      for (const e of enclosedDummies) nextCaves.add(e.uniqueId);
+      // 天井あり + 地下深部 (y < 48) またはネザー (dimension === 1) は広大な空洞でも洞窟扱い
+      for (const e of [...roofPlayers, ...roofDummies]) {
+        if (e.dimension === 1 || (e.dimension === 0 && e.position.y < 48)) {
+          nextCaves.add(e.uniqueId);
+        }
+      }
+      this.caveUniqueIds = nextCaves;
+    } catch {
+      // 切断・タイムアウト時は次周期で再試行
+    } finally {
+      this.caveBusy = false;
     }
   }
 }

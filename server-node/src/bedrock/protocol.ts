@@ -33,6 +33,8 @@ export interface QueryTargetEntry {
 }
 
 export const BEDROCK_COMMAND_VERSION = 42;
+export const DUMMY_TAG = "be_pvc_dummy";
+export const DUMMY_NAME = "VC_TEST";
 
 export function createCommandRequest(
   commandLine: string,
@@ -151,9 +153,66 @@ export function escapeSelectorString(value: string): string {
 export function buildUnderwaterCommands(): string[] {
   return [
     "tag @a remove uw",
+    `tag @e[type=armor_stand,tag=${DUMMY_TAG}] remove uw`,
     "execute as @a at @s anchored eyes if block ^ ^ ^ water run tag @s add uw",
     "execute as @a at @s anchored eyes if block ^ ^ ^ flowing_water run tag @s add uw",
+    `execute as @e[type=armor_stand,tag=${DUMMY_TAG}] at @s anchored eyes if block ^ ^ ^ water run tag @s add uw`,
+    `execute as @e[type=armor_stand,tag=${DUMMY_TAG}] at @s anchored eyes if block ^ ^ ^ flowing_water run tag @s add uw`,
     "querytarget @a[tag=uw]",
+    `querytarget @e[type=armor_stand,tag=${DUMMY_TAG},tag=uw]`,
+  ];
+}
+
+/**
+ * 洞窟判定（天井＋左右または前後の壁、または低高度＋天井）を 1 Hz 程度で実行する。
+ * 最後の 4 つの querytarget の応答を使ってプレイヤー・防具立てそれぞれの洞窟状態を判定する。
+ */
+export function buildCaveCommands(): string[] {
+  const dummySel = `@e[type=armor_stand,tag=${DUMMY_TAG}]`;
+  const roofChecks = (sel: string) => [
+    `execute as ${sel} at @s unless block ~ ~3 ~ air run tag @s add cave_roof`,
+    `execute as ${sel} at @s unless block ~ ~7 ~ air run tag @s add cave_roof`,
+    `execute as ${sel} at @s unless block ~ ~13 ~ air run tag @s add cave_roof`,
+  ];
+  const wallChecks = (sel: string) => [
+    `execute as ${sel} at @s unless block ~4 ~1 ~ air unless block ~-4 ~1 ~ air run tag @s add cave_wall`,
+    `execute as ${sel} at @s unless block ~ ~1 ~4 air unless block ~ ~1 ~-4 air run tag @s add cave_wall`,
+    `execute as ${sel} at @s unless block ~8 ~2 ~ air unless block ~-8 ~2 ~ air run tag @s add cave_wall`,
+    `execute as ${sel} at @s unless block ~ ~2 ~8 air unless block ~ ~2 ~-8 air run tag @s add cave_wall`,
+  ];
+  return [
+    "tag @a remove cave_roof",
+    "tag @a remove cave_wall",
+    `tag ${dummySel} remove cave_roof`,
+    `tag ${dummySel} remove cave_wall`,
+    ...roofChecks("@a"),
+    ...wallChecks("@a"),
+    ...roofChecks(dummySel),
+    ...wallChecks(dummySel),
+    "querytarget @a[tag=cave_roof]",
+    "querytarget @a[tag=cave_roof,tag=cave_wall]",
+    `querytarget @e[type=armor_stand,tag=${DUMMY_TAG},tag=cave_roof]`,
+    `querytarget @e[type=armor_stand,tag=${DUMMY_TAG},tag=cave_roof,tag=cave_wall]`,
+  ];
+}
+
+export function buildSpawnDummyCommands(playerName: string): string[] {
+  const safeName = escapeSelectorString(playerName);
+  return [
+    `kill @e[type=armor_stand,tag=${DUMMY_TAG}]`,
+    `execute as "${safeName}" at @s run summon armor_stand "${DUMMY_NAME}" ~ ~ ~`,
+    `execute as "${safeName}" at @s run tag @e[type=armor_stand,name="${DUMMY_NAME}",c=1,r=4] add ${DUMMY_TAG}`,
+  ];
+}
+
+export function buildClearDummyCommands(): string[] {
+  return [`kill @e[type=armor_stand,tag=${DUMMY_TAG}]`];
+}
+
+export function buildQueryDummyCommands(): string[] {
+  return [
+    `tag @e[type=armor_stand,name="${DUMMY_NAME}"] add ${DUMMY_TAG}`,
+    `querytarget @e[type=armor_stand,tag=${DUMMY_TAG}]`,
   ];
 }
 

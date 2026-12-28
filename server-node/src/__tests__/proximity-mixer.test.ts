@@ -53,6 +53,7 @@ function makePlayer(
   x: number,
   dimension = 0,
   isUnderwater = false,
+  inCave = false,
 ): PlayerState {
   return {
     uniqueId: `uid-${name}`,
@@ -61,6 +62,7 @@ function makePlayer(
     yRot: 0,
     dimension,
     isUnderwater,
+    inCave,
     updatedAt: 0,
   };
 }
@@ -173,4 +175,54 @@ test("ProximityMixer muffles high frequencies when speaker or listener is underw
 
   assert.ok(speakerUwRms < dryRms * 0.25, `expected speakerUw (${speakerUwRms}) << dry (${dryRms})`);
   assert.ok(bothUwRms < speakerUwRms * 0.5, `expected bothUw (${bothUwRms}) < speakerUw (${speakerUwRms})`);
+});
+
+test("ProximityMixer plays delayed self voice from dummy armor stand with pan & cave tail", () => {
+  const links = new Map([["u1", "Alice"]]);
+  const mutes = new Map<string, VoiceMuteState>();
+  const mixer = new ProximityMixer(
+    () => ({ players: [], links, muteStates: mutes, dummy: null }),
+    {
+      dummySpeakerMode: true,
+      dummyEchoDelayMs: 60, // 3フレーム遅延
+      gainSmoothMs: 1,
+      caveReverbWet: 0.5,
+      forceCaveReverb: false,
+    },
+  );
+  const sink = createFakeSink();
+  mixer.registerListener("u1", sink);
+
+  const player = makePlayer("Alice", 0, 0, false, false);
+  // 防具立てを右方向 (-X) に配置・洞窟内扱い
+  const dummyRightCave = {
+    uniqueId: "dummy-1",
+    name: "VC_TEST",
+    position: { x: -5, y: 64, z: 0 },
+    dimension: 0,
+    isUnderwater: false,
+    inCave: true,
+    updatedAt: 0,
+  };
+
+  for (let i = 0; i < 10; i++) {
+    mixer.pushSpeakerFrame("u1", makeSine(440));
+    mixer.mixSingleTick([player], links, mutes, dummyRightCave);
+  }
+  assert.ok(sink.encoded.length > 0);
+  const lastPcm = sink.encoded.at(-1)!;
+  let sumL = 0;
+  let sumR = 0;
+  for (let i = 0; i < FRAME_SAMPLES; i++) {
+    sumL += Math.abs(lastPcm.readInt16LE(i * 4));
+    sumR += Math.abs(lastPcm.readInt16LE(i * 4 + 2));
+  }
+  assert.ok(sumR > sumL, `expected right (${sumR}) > left (${sumL}) for armor stand on right`);
+
+  // 発話停止後も洞窟リバーブの残響テールが続くこと
+  const countAfterSpeech = sink.encoded.length;
+  for (let i = 0; i < 10; i++) {
+    mixer.mixSingleTick([player], links, mutes, dummyRightCave);
+  }
+  assert.ok(sink.encoded.length > countAfterSpeech);
 });

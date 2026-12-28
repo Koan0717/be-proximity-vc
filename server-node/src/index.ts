@@ -28,6 +28,7 @@ async function main(): Promise<void> {
     players: bedrock.latestPlayers,
     links: linkStore.getLinkMap(),
     muteStates: muteSync.getMuteStates(),
+    dummy: bedrock.latestDummy,
   }));
 
   const coordinator = new CoordinatorBot({
@@ -42,6 +43,7 @@ async function main(): Promise<void> {
     engine: "node",
     mcConnected: bedrock.isConnected,
     players: bedrock.latestPlayers,
+    dummy: bedrock.latestDummy,
     slots: coordinator.getSlots(),
     links: linkStore.getAllLinks(),
     muteStates: muteSync.getAllMuteStates(),
@@ -49,6 +51,23 @@ async function main(): Promise<void> {
     stats: mixer.getStats(),
     updatedAt: Date.now(),
   });
+
+  const spawnDummyForPlayer = async (requestedName?: string): Promise<string> => {
+    const targetName = requestedName || bedrock.latestPlayers[0]?.name;
+    if (!targetName) {
+      throw new Error("マイクラにプレイヤーが検出されていません。先に /wsserver で接続してください。");
+    }
+    await bedrock.spawnDebugDummy(targetName);
+    mixer.updateConfig({ dummySpeakerMode: true, selfEchoDebug: false });
+    console.log(`[Debug] 防具立て (VC_TEST) を ${targetName} の位置に召喚しました。`);
+    return targetName;
+  };
+
+  const clearDummy = async (): Promise<void> => {
+    await bedrock.clearDebugDummy();
+    mixer.updateConfig({ dummySpeakerMode: false });
+    console.log("[Debug] 防具立て (VC_TEST) を削除しました。");
+  };
 
   const api = new ManagementApiServer({
     host: config.apiHost,
@@ -58,6 +77,8 @@ async function main(): Promise<void> {
     updateConfig: (patch) => mixer.updateConfig(patch),
     setLink: (discordId, mcName) => linkStore.setLink(discordId, mcName),
     deleteLink: (discordId) => linkStore.unlink(discordId),
+    spawnDummy: spawnDummyForPlayer,
+    clearDummy,
   });
 
   bedrock.on("connected", (info: ConnectedInfo) => {
@@ -76,14 +97,24 @@ async function main(): Promise<void> {
     }
   });
   const prevUnderwater = new Map<string, boolean>();
+  const prevCave = new Map<string, boolean>();
   bedrock.on("players", (players) => {
     for (const p of players) {
-      const prev = prevUnderwater.get(p.uniqueId);
-      if (prev !== p.isUnderwater) {
+      const prevUw = prevUnderwater.get(p.uniqueId);
+      if (prevUw !== p.isUnderwater) {
         prevUnderwater.set(p.uniqueId, p.isUnderwater);
-        if (prev !== undefined) {
+        if (prevUw !== undefined) {
           console.log(
             `[MC 水中] ${p.name}: ${p.isUnderwater ? "水中に入りました" : "水から出ました"}`,
+          );
+        }
+      }
+      const prevCv = prevCave.get(p.uniqueId);
+      if (prevCv !== p.inCave) {
+        prevCave.set(p.uniqueId, p.inCave);
+        if (prevCv !== undefined) {
+          console.log(
+            `[MC 洞窟] ${p.name}: ${p.inCave ? "洞窟に入りました" : "洞窟から出ました"}`,
           );
         }
       }
@@ -92,6 +123,7 @@ async function main(): Promise<void> {
   bedrock.on("debug", (msg: string) => console.warn(`[MC DEBUG] ${msg}`));
   bedrock.on("disconnected", (info: DisconnectedInfo) => {
     prevUnderwater.clear();
+    prevCave.clear();
     console.log(
       `[MC] 切断 (code=${info.code}, reason="${info.reason}", lastCmd=${info.lastSentCommand ?? "none"})`,
     );
@@ -107,7 +139,7 @@ async function main(): Promise<void> {
   console.log(`マイクラ /wsserver 待受: ${config.mcWsHost}:${config.mcWsPort}`);
   console.log(`管理 API 待受: http://${config.apiHost}:${api.port}/api/status`);
   console.log(
-    "操作コマンド: status / link <discordId> <mcName> / echo on|off / dist <min> <max> / uw <Hz> / quit\n",
+    "操作コマンド: status / link <discordId> <mcName> / dummy spawn [name] / dummy clear / echo on|off / dist <min> <max> / uw <Hz> / cave <0..0.8> / pan <0..1> / quit\n",
   );
 
   let shuttingDown = false;
@@ -136,11 +168,50 @@ async function main(): Promise<void> {
       const snap = getSnapshot();
       const used = snap.slots.filter((s) => s.assignedUserId !== null).length;
       const pList = snap.players
-        .map((p) => `${p.name}${p.isUnderwater ? "[水中]" : ""}`)
+        .map(
+          (p) =>
+            `${p.name}${p.isUnderwater ? "[水中]" : ""}${p.inCave ? "[洞窟]" : ""}`,
+        )
         .join(", ");
+      const dInfo = snap.dummy
+        ? `on (${snap.dummy.position.x.toFixed(1)}, ${snap.dummy.position.y.toFixed(1)}, ${snap.dummy.position.z.toFixed(1)})`
+        : "off";
       console.log(
-        `[Status] MC=${snap.mcConnected ? "接続中" : "未接続"} (${snap.players.length}人: ${pList || "なし"}) | VC枠=${used}/${snap.slots.length} | ticks=${snap.stats.tickCount} | speakers=${snap.stats.activeSpeakers} | dist=${snap.config.minDistance}-${snap.config.maxDistance}m | uw=${snap.config.underwaterCutoffHz}Hz | echo=${snap.config.selfEchoDebug}`,
+        `[Status] MC=${snap.mcConnected ? "接続中" : "未接続"} (${snap.players.length}人: ${pList || "なし"}) | dummy=${dInfo} | VC枠=${used}/${snap.slots.length} | dist=${snap.config.minDistance}-${snap.config.maxDistance}m | pan=${snap.config.panStrength} | uw=${snap.config.underwaterCutoffHz}Hz | cave=${snap.config.caveReverbWet}`,
       );
+      return;
+    }
+    if (trimmed === "dummy spawn" || trimmed.startsWith("dummy spawn ")) {
+      const name = trimmed.slice("dummy spawn".length).trim() || undefined;
+      try {
+        await spawnDummyForPlayer(name);
+      } catch (err) {
+        console.error("[Debug]", err instanceof Error ? err.message : err);
+      }
+      return;
+    }
+    if (trimmed === "dummy clear") {
+      await clearDummy();
+      return;
+    }
+    if (trimmed.startsWith("cave ")) {
+      const wet = Number(trimmed.slice(5).trim());
+      if (!Number.isFinite(wet) || wet < 0 || wet > 0.8) {
+        console.log("例: cave 0.4 (0〜0.8)");
+        return;
+      }
+      mixer.updateConfig({ caveReverbWet: wet });
+      console.log(`[Mixer] 洞窟リバーブを更新: ${wet}`);
+      return;
+    }
+    if (trimmed.startsWith("pan ")) {
+      const pan = Number(trimmed.slice(4).trim());
+      if (!Number.isFinite(pan) || pan < 0 || pan > 1) {
+        console.log("例: pan 0.85 (0〜1)");
+        return;
+      }
+      mixer.updateConfig({ panStrength: pan });
+      console.log(`[Mixer] 立体パン強さを更新: ${pan}`);
       return;
     }
     if (trimmed.startsWith("link ")) {

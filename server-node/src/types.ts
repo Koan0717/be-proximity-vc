@@ -14,34 +14,55 @@ export interface PlayerState {
   yRot: number;
   dimension: DimensionId;
   isUnderwater: boolean;
+  inCave: boolean;
+  updatedAt: number;
+}
+
+export interface DummySpeakerState {
+  uniqueId: string;
+  name: string;
+  position: Vec3;
+  dimension: DimensionId;
+  isUnderwater: boolean;
+  inCave: boolean;
   updatedAt: number;
 }
 
 export interface MixerConfig {
   minDistance: number;
   maxDistance: number;
+  panStrength: number;
   underwaterCutoffHz: number;
   underwaterQ: number;
   underwaterGainDb: number;
   underwaterHysteresisMs: number;
   gainSmoothMs: number;
   filterSmoothMs: number;
+  caveReverbWet: number;
+  forceCaveReverb: boolean;
+  dummySpeakerMode: boolean;
+  dummyEchoDelayMs: number;
 }
 
 export interface RuntimeConfig extends MixerConfig {
-  /** 1人での動作確認用（自分の声を自分にも返す） */
+  /** 1人での動作確認用（自分の声をそのまま返す） */
   selfEchoDebug: boolean;
 }
 
 export const DEFAULT_MIXER_CONFIG: MixerConfig = {
   minDistance: 3,
   maxDistance: 24,
+  panStrength: 0.85,
   underwaterCutoffHz: 500,
   underwaterQ: 0.707,
   underwaterGainDb: 0,
   underwaterHysteresisMs: 150,
   gainSmoothMs: 50,
   filterSmoothMs: 80,
+  caveReverbWet: 0.4,
+  forceCaveReverb: false,
+  dummySpeakerMode: false,
+  dummyEchoDelayMs: 500,
 };
 
 export interface VoiceMuteState {
@@ -71,6 +92,7 @@ export interface BridgeSnapshot {
   engine: "node";
   mcConnected: boolean;
   players: PlayerState[];
+  dummy: DummySpeakerState | null;
   slots: RelaySlotStatus[];
   links: Record<string, string>;
   muteStates: Record<string, VoiceMuteState>;

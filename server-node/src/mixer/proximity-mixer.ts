@@ -1,14 +1,17 @@
 import {
+  CaveReverb,
   FRAME_MS,
   FRAME_SAMPLES,
   LimiterSoftClip,
   UnderwaterFilter,
+  clamp,
   computeDistanceGain,
   computeStereoPan,
   stereoFloatToPcm16Buffer,
 } from "../dsp/audio-dsp.js";
 import {
   DEFAULT_MIXER_CONFIG,
+  type DummySpeakerState,
   type MixerStats,
   type PlayerState,
   type RuntimeConfig,
@@ -18,8 +21,10 @@ import {
 export const SILENCE_OPUS = Buffer.from([0xf8, 0xff, 0xfe]);
 const RING_CAPACITY = 10; // 200ms 相当
 const TARGET_PREBUFFER_FRAMES = 2; // 40ms ジッター吸収
+const DELAY_RING_CAPACITY = 60; // 最大 1200ms の防具立てデバッグ遅延
 const SILENCE_CUTOFF_GAIN = 0.001;
 const SILENCE_FRAMES_ON_END = 5;
+const MAX_REVERB_TAIL_FRAMES = 60; // 1.2s 自然減衰
 
 export interface ListenerSink {
   sendOpusPacket(opus: Buffer): void;
@@ -34,8 +39,15 @@ interface SpeakerState {
   writeIdx: number;
   bufferedCount: number;
   started: boolean;
+  delayRing: Float32Array[];
+  delayHasAudio: boolean[];
+  delayWriteIdx: number;
+  delayedFrame: Float32Array;
+  delayedHasAudio: boolean;
   filter: UnderwaterFilter;
+  dummyFilter: UnderwaterFilter;
   processedFrame: Float32Array;
+  processedDummyFrame: Float32Array;
   hasActiveAudio: boolean;
   isUnderwater: boolean;
 }
@@ -46,12 +58,14 @@ interface ListenerState {
   speakerGains: Map<string, number>;
   filterL: UnderwaterFilter;
   filterR: UnderwaterFilter;
+  reverb: CaveReverb;
   limiter: LimiterSoftClip;
   sumLeft: Float32Array;
   sumRight: Float32Array;
   outPcm: Buffer;
   isSpeaking: boolean;
   silenceFramesSent: number;
+  reverbTailFrames: number;
 }
 
 function makeFilter(config: RuntimeConfig): UnderwaterFilter {
@@ -64,11 +78,11 @@ function makeFilter(config: RuntimeConfig): UnderwaterFilter {
   });
 }
 
-function distance3D(a: PlayerState, b: PlayerState): number {
-  const dx = a.position.x - b.position.x;
-  const dy = a.position.y - b.position.y;
-  const dz = a.position.z - b.position.z;
-  return Math.hypot(dx, dy, dz);
+function distance3D(
+  a: { x: number; y: number; z: number },
+  b: { x: number; y: number; z: number },
+): number {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 
 export class ProximityMixer {
@@ -88,6 +102,7 @@ export class ProximityMixer {
     players: readonly PlayerState[];
     links: ReadonlyMap<string, string>;
     muteStates: ReadonlyMap<string, VoiceMuteState>;
+    dummy?: DummySpeakerState | null;
   };
 
   constructor(
@@ -95,6 +110,7 @@ export class ProximityMixer {
       players: readonly PlayerState[];
       links: ReadonlyMap<string, string>;
       muteStates: ReadonlyMap<string, VoiceMuteState>;
+      dummy?: DummySpeakerState | null;
     },
     initialConfig: Partial<RuntimeConfig> = {},
   ) {
@@ -121,6 +137,7 @@ export class ProximityMixer {
     };
     for (const speaker of this.speakers.values()) {
       speaker.filter.updateParams(filterPatch);
+      speaker.dummyFilter.updateParams(filterPatch);
     }
     for (const listener of this.listeners.values()) {
       listener.filterL.updateParams(filterPatch);
@@ -145,12 +162,14 @@ export class ProximityMixer {
       speakerGains: new Map(),
       filterL: makeFilter(this.config),
       filterR: makeFilter(this.config),
+      reverb: new CaveReverb(),
       limiter: new LimiterSoftClip(),
       sumLeft: new Float32Array(FRAME_SAMPLES),
       sumRight: new Float32Array(FRAME_SAMPLES),
       outPcm: Buffer.alloc(FRAME_SAMPLES * 4),
       isSpeaking: false,
       silenceFramesSent: 0,
+      reverbTailFrames: 0,
     });
   }
 
@@ -167,6 +186,7 @@ export class ProximityMixer {
     this.speakers.delete(userId);
     for (const other of this.listeners.values()) {
       other.speakerGains.delete(userId);
+      other.speakerGains.delete(`dummy:${userId}`);
     }
   }
 
@@ -180,8 +200,18 @@ export class ProximityMixer {
         writeIdx: 0,
         bufferedCount: 0,
         started: false,
+        delayRing: Array.from(
+          { length: DELAY_RING_CAPACITY },
+          () => new Float32Array(FRAME_SAMPLES),
+        ),
+        delayHasAudio: Array.from({ length: DELAY_RING_CAPACITY }, () => false),
+        delayWriteIdx: 0,
+        delayedFrame: new Float32Array(FRAME_SAMPLES),
+        delayedHasAudio: false,
         filter: makeFilter(this.config),
+        dummyFilter: makeFilter(this.config),
         processedFrame: new Float32Array(FRAME_SAMPLES),
+        processedDummyFrame: new Float32Array(FRAME_SAMPLES),
         hasActiveAudio: false,
         isUnderwater: false,
       };
@@ -197,7 +227,6 @@ export class ProximityMixer {
 
     speaker.writeIdx = (speaker.writeIdx + 1) % RING_CAPACITY;
     if (speaker.bufferedCount === RING_CAPACITY) {
-      // 溢れたら最も古いフレームを捨てる
       speaker.readIdx = (speaker.readIdx + 1) % RING_CAPACITY;
     } else {
       speaker.bufferedCount++;
@@ -211,8 +240,8 @@ export class ProximityMixer {
     this.nextTickNs = process.hrtime.bigint() + frameNs;
     const loop = () => {
       if (!this.running) return;
-      const { players, links, muteStates } = this.getStateFn();
-      this.mixSingleTick(players, links, muteStates);
+      const { players, links, muteStates, dummy } = this.getStateFn();
+      this.mixSingleTick(players, links, muteStates, dummy ?? null);
 
       this.nextTickNs += frameNs;
       const now = process.hrtime.bigint();
@@ -234,14 +263,11 @@ export class ProximityMixer {
     }
   }
 
-  /**
-   * 1ティック（20ms / 960サンプル）分の音声ミックスを実行する。
-   * 単体テストから直接呼び出せるように純粋な状態更新メソッドとして分離。
-   */
   mixSingleTick(
     players: readonly PlayerState[],
     links: ReadonlyMap<string, string>,
     muteStates: ReadonlyMap<string, VoiceMuteState>,
+    dummy: DummySpeakerState | null = null,
   ): void {
     this.tickCount++;
     const playerByLowerName = new Map<string, PlayerState>();
@@ -255,7 +281,13 @@ export class ProximityMixer {
       return playerByLowerName.get(mcName.toLowerCase());
     };
 
-    // 1. 各話し手のフレームを取り出し、話し手側の水中フィルタを1回だけ適用
+    const delayFrames = clamp(
+      Math.round(this.config.dummyEchoDelayMs / FRAME_MS),
+      2,
+      DELAY_RING_CAPACITY - 1,
+    );
+
+    // 1. 各話し手のフレームを取り出し、遅延リング＆水中フィルタを更新
     let activeCount = 0;
     for (const speaker of this.speakers.values()) {
       const player = resolvePlayer(speaker.userId);
@@ -279,7 +311,24 @@ export class ProximityMixer {
         speaker.hasActiveAudio = false;
       }
 
-      // フィルタのヒステリシス・ランプ状態を毎フレーム進める
+      // 防具立て1人デバッグ用の遅延リングへ書き込み、delayFrames 前のフレームを取り出す
+      speaker.delayRing[speaker.delayWriteIdx].set(speaker.processedFrame);
+      speaker.delayHasAudio[speaker.delayWriteIdx] = speaker.hasActiveAudio;
+      const delayReadIdx =
+        (speaker.delayWriteIdx - delayFrames + DELAY_RING_CAPACITY) %
+        DELAY_RING_CAPACITY;
+      speaker.delayedFrame.set(speaker.delayRing[delayReadIdx]);
+      speaker.delayedHasAudio = speaker.delayHasAudio[delayReadIdx];
+      speaker.delayWriteIdx = (speaker.delayWriteIdx + 1) % DELAY_RING_CAPACITY;
+
+      speaker.processedDummyFrame.set(speaker.delayedFrame);
+      speaker.dummyFilter.processBlockInPlace(
+        speaker.processedDummyFrame,
+        dummy?.isUnderwater ?? false,
+        FRAME_MS,
+      );
+
+      // 話し手側の水中フィルタ（通常マルチ用）
       speaker.filter.processBlockInPlace(
         speaker.processedFrame,
         speaker.isUnderwater,
@@ -290,10 +339,11 @@ export class ProximityMixer {
 
     const gainAlpha = 1 - Math.exp(-FRAME_MS / Math.max(1, this.config.gainSmoothMs));
 
-    // 2. 聞き手ごとに周囲の話し手の音声をミックスして送信
+    // 2. 聞き手ごとに周囲の話し手（＋防具立てデバッグ音源）をミックス
     for (const listener of this.listeners.values()) {
       const muteState = muteStates.get(listener.userId);
       if (muteState?.selfDeaf || muteState?.serverDeaf) {
+        listener.reverbTailFrames = 0;
         this.emitSilenceIfNeeded(listener);
         continue;
       }
@@ -302,21 +352,75 @@ export class ProximityMixer {
       listener.sumLeft.fill(0);
       listener.sumRight.fill(0);
       let listenerHasAudio = false;
+      let anyAudibleSpeakerInCave = false;
 
       for (const speaker of this.speakers.values()) {
         const isSelf = speaker.userId === listener.userId;
-        if (isSelf && !this.config.selfEchoDebug) continue;
+
+        if (isSelf) {
+          // 1人デバッグ（防具立てが話していると仮定）
+          if (this.config.dummySpeakerMode && dummy && listenerPlayer) {
+            const dummyKey = `dummy:${speaker.userId}`;
+            let targetGain = 0;
+            let panL = 1;
+            let panR = 1;
+
+            if (dummy.dimension === listenerPlayer.dimension) {
+              const dist = distance3D(listenerPlayer.position, dummy.position);
+              targetGain = computeDistanceGain(
+                dist,
+                this.config.minDistance,
+                this.config.maxDistance,
+              );
+              const pan = computeStereoPan(
+                listenerPlayer.position,
+                listenerPlayer.yRot,
+                dummy.position,
+                this.config.panStrength,
+              );
+              panL = pan.left;
+              panR = pan.right;
+            }
+
+            const prevGain = listener.speakerGains.get(dummyKey) ?? 0;
+            const nextGain = prevGain + (targetGain - prevGain) * gainAlpha;
+            listener.speakerGains.set(
+              dummyKey,
+              nextGain < SILENCE_CUTOFF_GAIN && targetGain === 0 ? 0 : nextGain,
+            );
+
+            if (
+              speaker.delayedHasAudio &&
+              (prevGain >= SILENCE_CUTOFF_GAIN || nextGain >= SILENCE_CUTOFF_GAIN)
+            ) {
+              listenerHasAudio = true;
+              if (dummy.inCave) anyAudibleSpeakerInCave = true;
+              const src = speaker.processedDummyFrame;
+              const deltaGain = nextGain - prevGain;
+              for (let i = 0; i < FRAME_SAMPLES; i++) {
+                const g = prevGain + (deltaGain * i) / FRAME_SAMPLES;
+                const s = src[i] * g;
+                listener.sumLeft[i] += s * panL;
+                listener.sumRight[i] += s * panR;
+              }
+            }
+          }
+
+          if (!this.config.selfEchoDebug) continue;
+        }
 
         let targetGain = 0;
         let panL = 1;
         let panR = 1;
+        let speakerInCave = false;
 
         if (isSelf && this.config.selfEchoDebug) {
           targetGain = 1.0;
+          speakerInCave = listenerPlayer?.inCave ?? false;
         } else if (listenerPlayer) {
           const speakerPlayer = resolvePlayer(speaker.userId);
           if (speakerPlayer && speakerPlayer.dimension === listenerPlayer.dimension) {
-            const dist = distance3D(listenerPlayer, speakerPlayer);
+            const dist = distance3D(listenerPlayer.position, speakerPlayer.position);
             targetGain = computeDistanceGain(
               dist,
               this.config.minDistance,
@@ -326,15 +430,20 @@ export class ProximityMixer {
               listenerPlayer.position,
               listenerPlayer.yRot,
               speakerPlayer.position,
+              this.config.panStrength,
             );
             panL = pan.left;
             panR = pan.right;
+            speakerInCave = speakerPlayer.inCave;
           }
         }
 
         const prevGain = listener.speakerGains.get(speaker.userId) ?? 0;
         const nextGain = prevGain + (targetGain - prevGain) * gainAlpha;
-        listener.speakerGains.set(speaker.userId, nextGain < SILENCE_CUTOFF_GAIN && targetGain === 0 ? 0 : nextGain);
+        listener.speakerGains.set(
+          speaker.userId,
+          nextGain < SILENCE_CUTOFF_GAIN && targetGain === 0 ? 0 : nextGain,
+        );
 
         if (!speaker.hasActiveAudio) continue;
         if (prevGain < SILENCE_CUTOFF_GAIN && nextGain < SILENCE_CUTOFF_GAIN) {
@@ -342,6 +451,7 @@ export class ProximityMixer {
         }
 
         listenerHasAudio = true;
+        if (speakerInCave) anyAudibleSpeakerInCave = true;
         const src = speaker.processedFrame;
         const sumL = listener.sumLeft;
         const sumR = listener.sumRight;
@@ -358,6 +468,33 @@ export class ProximityMixer {
       const listenerUnderwater = listenerPlayer?.isUnderwater ?? false;
       listener.filterL.processBlockInPlace(listener.sumLeft, listenerUnderwater, FRAME_MS);
       listener.filterR.processBlockInPlace(listener.sumRight, listenerUnderwater, FRAME_MS);
+
+      // 洞窟リバーブ（どちらか洞窟なら標準、両方洞窟なら強め、forceCaveReverb で常時テスト可能）
+      const listenerInCave = listenerPlayer?.inCave ?? false;
+      let targetCaveWet = 0;
+      if (this.config.forceCaveReverb) {
+        targetCaveWet = this.config.caveReverbWet;
+      } else if (listenerInCave && anyAudibleSpeakerInCave) {
+        targetCaveWet = Math.min(0.8, this.config.caveReverbWet * 1.25);
+      } else if (listenerInCave || anyAudibleSpeakerInCave) {
+        targetCaveWet = this.config.caveReverbWet;
+      }
+
+      const peakWet = listener.reverb.processStereoInPlace(
+        listener.sumLeft,
+        listener.sumRight,
+        targetCaveWet,
+        FRAME_MS,
+      );
+
+      if (listenerHasAudio) {
+        listener.reverbTailFrames = targetCaveWet > 0.01 ? MAX_REVERB_TAIL_FRAMES : 0;
+      } else if (listener.reverbTailFrames > 0 && peakWet > 0.001) {
+        listener.reverbTailFrames--;
+        listenerHasAudio = true;
+      } else {
+        listener.reverbTailFrames = 0;
+      }
 
       if (!listenerHasAudio) {
         this.emitSilenceIfNeeded(listener);

@@ -6,6 +6,7 @@ import '../models/bridge_models.dart';
 class AppSettings {
   const AppSettings({
     this.mode = AppMode.local,
+    this.autoStartLocal = true,
     this.remoteBaseUrl = 'https://your-vps.example.com',
     this.remoteAuthToken = '',
     this.serverNodePath = '',
@@ -16,6 +17,7 @@ class AppSettings {
   });
 
   final AppMode mode;
+  final bool autoStartLocal;
   final String remoteBaseUrl;
   final String remoteAuthToken;
   final String serverNodePath;
@@ -26,6 +28,7 @@ class AppSettings {
 
   AppSettings copyWith({
     AppMode? mode,
+    bool? autoStartLocal,
     String? remoteBaseUrl,
     String? remoteAuthToken,
     String? serverNodePath,
@@ -36,6 +39,7 @@ class AppSettings {
   }) {
     return AppSettings(
       mode: mode ?? this.mode,
+      autoStartLocal: autoStartLocal ?? this.autoStartLocal,
       remoteBaseUrl: remoteBaseUrl ?? this.remoteBaseUrl,
       remoteAuthToken: remoteAuthToken ?? this.remoteAuthToken,
       serverNodePath: serverNodePath ?? this.serverNodePath,
@@ -152,6 +156,7 @@ class SecretStore {
                 : MemorySecretBackend());
 
   static const _kMode = 'app_mode';
+  static const _kAutoStartLocal = 'auto_start_local';
   static const _kRemoteUrl = 'remote_base_url';
   static const _kServerPath = 'server_node_path';
   static const _kGuildId = 'guild_id';
@@ -188,6 +193,7 @@ class SecretStore {
 
     return AppSettings(
       mode: mode,
+      autoStartLocal: prefs.getBool(_kAutoStartLocal) ?? true,
       remoteBaseUrl: prefs.getString(_kRemoteUrl) ?? 'https://your-vps.example.com',
       remoteAuthToken: remoteAuthToken,
       serverNodePath: prefs.getString(_kServerPath) ?? '',
@@ -201,6 +207,7 @@ class SecretStore {
   Future<void> save(AppSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kMode, settings.mode == AppMode.local ? 'local' : 'remote');
+    await prefs.setBool(_kAutoStartLocal, settings.autoStartLocal);
     await prefs.setString(_kRemoteUrl, settings.remoteBaseUrl.trim());
     await prefs.setString(_kServerPath, settings.serverNodePath.trim());
     await prefs.setString(_kGuildId, settings.guildId.trim());
@@ -222,6 +229,16 @@ class SecretStore {
       '${Directory.current.path}\\server-node',
       r'C:\Users\kakij\OneDrive\ドキュメント\GitHub\be-proximity-vc\server-node',
     ];
+
+    // Release exe の場所から親フォルダを遡って server-node を自動検出
+    var dir = File(Platform.resolvedExecutable).parent;
+    for (var i = 0; i < 8; i++) {
+      candidates.add('${dir.path}\\server-node');
+      final parent = dir.parent;
+      if (parent.path == dir.path) break;
+      dir = parent;
+    }
+
     for (final path in candidates) {
       final pkg = File('$path\\package.json');
       if (pkg.existsSync()) {

@@ -13,7 +13,10 @@ class AudioScreen extends StatefulWidget {
 class _AudioScreenState extends State<AudioScreen> {
   double? _minDist;
   double? _maxDist;
+  double? _panStrength;
   double? _cutoffHz;
+  double? _caveWet;
+  double? _dummyDelayMs;
 
   @override
   Widget build(BuildContext context) {
@@ -24,7 +27,10 @@ class _AudioScreenState extends State<AudioScreen> {
 
     final minD = _minDist ?? cfg?.minDistance ?? 3;
     final maxD = _maxDist ?? cfg?.maxDistance ?? 24;
+    final pan = _panStrength ?? cfg?.panStrength ?? 0.85;
     final cutoff = _cutoffHz ?? cfg?.underwaterCutoffHz ?? 500;
+    final caveWet = _caveWet ?? cfg?.caveReverbWet ?? 0.4;
+    final dummyDelay = _dummyDelayMs ?? cfg?.dummyEchoDelayMs ?? 500;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -42,7 +48,7 @@ class _AudioScreenState extends State<AudioScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('距離減衰の設定', style: Theme.of(context).textTheme.titleMedium),
+                Text('距離減衰・方向感の設定', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 12),
                 Text('そのままの音量で聞こえる距離: ${minD.toStringAsFixed(0)} m'),
                 Slider(
@@ -90,6 +96,24 @@ class _AudioScreenState extends State<AudioScreen> {
                             'minDistance': safeMin,
                             'maxDistance': v,
                           });
+                        }
+                      : null,
+                ),
+                const SizedBox(height: 8),
+                Text('左右の方向感（立体パン）: ${(pan * 100).round()}%'),
+                Slider(
+                  value: pan.clamp(0, 1),
+                  min: 0,
+                  max: 1,
+                  divisions: 20,
+                  label: '${(pan * 100).round()}%',
+                  onChanged: enabled
+                      ? (v) => setState(() => _panStrength = v)
+                      : null,
+                  onChangeEnd: enabled
+                      ? (v) async {
+                          setState(() => _panStrength = null);
+                          await c.updateMixerConfig({'panStrength': v});
                         }
                       : null,
                 ),
@@ -153,13 +177,113 @@ class _AudioScreenState extends State<AudioScreen> {
         ),
         const SizedBox(height: 12),
         Card(
-          child: SwitchListTile(
-            title: const Text('1 人テスト用エコー（自分の声を自分にも返す）'),
-            subtitle: const Text('1 人で水中こもり音を確認するときだけ ON にします'),
-            value: cfg?.selfEchoDebug ?? false,
-            onChanged: enabled
-                ? (v) => c.updateMixerConfig({'selfEchoDebug': v})
-                : null,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('洞窟エコー（リバーブ）の設定', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                Text('反響の強さ: ${(caveWet * 100).round()}%'),
+                Slider(
+                  value: caveWet.clamp(0, 0.8),
+                  min: 0,
+                  max: 0.8,
+                  divisions: 16,
+                  label: '${(caveWet * 100).round()}%',
+                  onChanged: enabled
+                      ? (v) => setState(() => _caveWet = v)
+                      : null,
+                  onChangeEnd: enabled
+                      ? (v) async {
+                          setState(() => _caveWet = null);
+                          await c.updateMixerConfig({'caveReverbWet': v});
+                        }
+                      : null,
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ActionChip(
+                      label: const Text('弱め (20%)'),
+                      onPressed: enabled
+                          ? () => c.updateMixerConfig({'caveReverbWet': 0.2})
+                          : null,
+                    ),
+                    ActionChip(
+                      label: const Text('標準 (40%)'),
+                      onPressed: enabled
+                          ? () => c.updateMixerConfig({'caveReverbWet': 0.4})
+                          : null,
+                    ),
+                    ActionChip(
+                      label: const Text('強め (65%)'),
+                      onPressed: enabled
+                          ? () => c.updateMixerConfig({'caveReverbWet': 0.65})
+                          : null,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('洞窟エコーを強制 ON（テスト用）'),
+                  subtitle: const Text('地上にいても洞窟の響き方をすぐに試せます'),
+                  value: cfg?.forceCaveReverb ?? false,
+                  onChanged: enabled
+                      ? (v) => c.updateMixerConfig({'forceCaveReverb': v})
+                      : null,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('1 人デバッグ設定', style: Theme.of(context).textTheme.titleMedium),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('防具立てスピーカーモード'),
+                  subtitle: const Text('VC_TEST の防具立てから自分の声を遅延再生します'),
+                  value: cfg?.dummySpeakerMode ?? false,
+                  onChanged: enabled
+                      ? (v) => c.updateMixerConfig({'dummySpeakerMode': v})
+                      : null,
+                ),
+                Text('防具立てデバッグ遅延: ${dummyDelay.toStringAsFixed(0)} ms'),
+                Slider(
+                  value: dummyDelay.clamp(100, 800),
+                  min: 100,
+                  max: 800,
+                  divisions: 14,
+                  label: '${dummyDelay.toStringAsFixed(0)}ms',
+                  onChanged: enabled
+                      ? (v) => setState(() => _dummyDelayMs = v)
+                      : null,
+                  onChangeEnd: enabled
+                      ? (v) async {
+                          setState(() => _dummyDelayMs = null);
+                          await c.updateMixerConfig({'dummyEchoDelayMs': v});
+                        }
+                      : null,
+                ),
+                const Divider(),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('単純エコー（防具立てを使わず自分の声をそのまま返す）'),
+                  subtitle: const Text('防具立てなしですぐに水中・洞窟だけ試したい時に使います'),
+                  value: cfg?.selfEchoDebug ?? false,
+                  onChanged: enabled
+                      ? (v) => c.updateMixerConfig({'selfEchoDebug': v})
+                      : null,
+                ),
+              ],
+            ),
           ),
         ),
       ],

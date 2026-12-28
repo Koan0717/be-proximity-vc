@@ -113,6 +113,35 @@ class ManagementApiClient {
     }
   }
 
+  Future<String> spawnDummy(
+    String baseUrl,
+    String authToken, {
+    String? playerName,
+  }) async {
+    final uri = Uri.parse('${_normalizeBaseUrl(baseUrl)}/api/debug/dummy/spawn');
+    final body = playerName != null && playerName.trim().isNotEmpty
+        ? jsonEncode({'playerName': playerName.trim()})
+        : '{}';
+    final res = await _http
+        .post(uri, headers: _headers(authToken), body: body)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      throw Exception('防具立ての召喚に失敗しました (${res.statusCode}): ${res.body}');
+    }
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return data['playerName']?.toString() ?? '';
+  }
+
+  Future<void> clearDummy(String baseUrl, String authToken) async {
+    final uri = Uri.parse('${_normalizeBaseUrl(baseUrl)}/api/debug/dummy/clear');
+    final res = await _http
+        .post(uri, headers: _headers(authToken))
+        .timeout(const Duration(seconds: 5));
+    if (res.statusCode != 200) {
+      throw Exception('防具立ての削除に失敗しました (${res.statusCode})');
+    }
+  }
+
   WebSocketChannel connectEvents(String baseUrl, String authToken) {
     final parsed = Uri.parse(_normalizeBaseUrl(baseUrl));
     final wsScheme = parsed.scheme == 'https' ? 'wss' : 'ws';

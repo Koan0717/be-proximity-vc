@@ -15,6 +15,7 @@ test("ManagementApiServer enforces auth, validates config, and manages links", a
       engine: "node",
       mcConnected: true,
       players: [],
+      dummy: null,
       slots: [],
       links: { ...links },
       muteStates: {},
@@ -34,6 +35,8 @@ test("ManagementApiServer enforces auth, validates config, and manages links", a
       delete links[id];
       return exists;
     },
+    spawnDummy: async (name) => name ?? "Steve",
+    clearDummy: async () => undefined,
   });
 
   await api.start();
@@ -93,6 +96,22 @@ test("ManagementApiServer enforces auth, validates config, and manages links", a
     });
     assert.equal(delLink.status, 200);
     assert.equal(links["12345"], undefined);
+
+    // dummy spawn/clear endpoints
+    const spawnRes = await fetch(`${base}/api/debug/dummy/spawn`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ playerName: "Alex" }),
+    });
+    assert.equal(spawnRes.status, 200);
+    assert.deepEqual(await spawnRes.json(), { ok: true, playerName: "Alex" });
+
+    const clearRes = await fetch(`${base}/api/debug/dummy/clear`, {
+      method: "POST",
+      headers: authHeaders,
+    });
+    assert.equal(clearRes.status, 200);
+    assert.deepEqual(await clearRes.json(), { ok: true });
   } finally {
     await api.stop();
   }

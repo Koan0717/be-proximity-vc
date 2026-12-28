@@ -67,15 +67,34 @@ class AppController extends ChangeNotifier {
         _settings = _settings.copyWith(serverNodePath: detected);
       }
     }
+
+    // 初回 Windows 起動時、未設定なら既存の server-node/.env を自動取り込み
+    if (isWindows &&
+        _settings.bots.isEmpty &&
+        _settings.guildId.trim().isEmpty) {
+      try {
+        await importFromDotEnv();
+        _appendLog('[App] 初回起動のため既存の server-node/.env から自動取り込みしました');
+      } catch (_) {
+        // .env が無い場合は手動設定してもらう
+      }
+    }
+
     _initialized = true;
     notifyListeners();
 
-    // すでに起動中のローカルサーバーがあればそのまま接続する
+    // すでに起動中のローカルサーバーがあれば接続、なければ autoStartLocal が ON なら自動起動
     if (_settings.mode == AppMode.local && isWindows) {
       final alive = await _api.checkHealth(localApiBaseUrl);
       if (alive) {
         _appendLog('[App] すでに起動中のローカルサーバーへ接続しました');
         await _attachToApi(localApiBaseUrl, '');
+      } else if (_settings.autoStartLocal &&
+          _settings.guildId.trim().isNotEmpty &&
+          _settings.lobbyVcId.trim().isNotEmpty &&
+          _settings.bots.isNotEmpty) {
+        _appendLog('[App] アプリ起動にあわせてローカルサーバーを自動起動します');
+        await startLocalServer();
       }
     }
   }
@@ -319,6 +338,42 @@ class AppController extends ChangeNotifier {
     try {
       await _api.deleteLink(activeBaseUrl, activeAuthToken, discordUserId);
       _error = null;
+      await _refreshStatusOnce();
+    } catch (e) {
+      _error = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+    }
+  }
+
+  Future<String?> spawnDummy({String? playerName}) async {
+    if (!_connected) {
+      _error = 'サーバーに接続していません。';
+      notifyListeners();
+      return null;
+    }
+    try {
+      final spawnedAt = await _api.spawnDummy(
+        activeBaseUrl,
+        activeAuthToken,
+        playerName: playerName,
+      );
+      _error = null;
+      _appendLog('[Debug] 防具立て (VC_TEST) を $spawnedAt の位置に召喚しました');
+      await _refreshStatusOnce();
+      return spawnedAt;
+    } catch (e) {
+      _error = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<void> clearDummy() async {
+    if (!_connected) return;
+    try {
+      await _api.clearDummy(activeBaseUrl, activeAuthToken);
+      _error = null;
+      _appendLog('[Debug] 防具立て (VC_TEST) を削除しました');
       await _refreshStatusOnce();
     } catch (e) {
       _error = e.toString().replaceFirst('Exception: ', '');

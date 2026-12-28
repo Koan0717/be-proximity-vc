@@ -10,11 +10,16 @@ Windows / iOS / Android 共通の操作アプリです。
 
 ## 起動方法（Windows）
 
+ルートフォルダの `Start-Windows-App.bat` をダブルクリックすると開きます（初回は `.env` を自動取り込み → 裏でサーバーを自動起動）。
+
+開発時:
 ```powershell
 cd app
 flutter pub get
 flutter run -d windows
 ```
+
+※ 日本語パス（`ドキュメント` 等）上で `flutter build windows --release` を実行すると `gen_snapshot` が失敗することがあるため、その場合は一時的な英数字パスのジャンクション経由でビルドしてください。
 
 ## 秘密情報の保存
 

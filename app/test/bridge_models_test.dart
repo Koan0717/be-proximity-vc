@@ -71,6 +71,39 @@ void main() {
     expect(snap.config.selfEchoDebug, isTrue);
   });
 
+  test('DummySpeakerState computes relative direction from listener yaw', () {
+    const listener = PlayerState(
+      uniqueId: 'p1',
+      name: 'Alice',
+      position: Vec3(x: 0, y: 64, z: 0),
+      yRot: 0, // +Z 向き
+      dimension: 0,
+      isUnderwater: false,
+      inCave: false,
+      updatedAt: 0,
+    );
+    const dummyRight = DummySpeakerState(
+      uniqueId: 'd1',
+      name: 'VC_TEST',
+      position: Vec3(x: -5, y: 64, z: 0),
+      dimension: 0,
+      isUnderwater: false,
+      inCave: true,
+      updatedAt: 0,
+    );
+    const dummyFront = DummySpeakerState(
+      uniqueId: 'd2',
+      name: 'VC_TEST',
+      position: Vec3(x: 0, y: 64, z: 8),
+      dimension: 0,
+      isUnderwater: false,
+      inCave: false,
+      updatedAt: 0,
+    );
+    expect(dummyRight.directionFrom(listener), contains('右'));
+    expect(dummyFront.directionFrom(listener), '正面');
+  });
+
   test('DiscordBotHelper computes exact permission bits and invite URL', () {
     expect(DiscordBotHelper.requiredPermissions, 19923984);
     final url = DiscordBotHelper.buildInviteUrl('123456789');

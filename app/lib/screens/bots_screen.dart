@@ -182,6 +182,18 @@ class _BotsScreenState extends State<BotsScreen> {
                       border: OutlineInputBorder(),
                     ),
                   ),
+                  const SizedBox(height: 4),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('アプリ起動時に自動でサーバーを起動する（Windows）'),
+                    subtitle: const Text('開くだけでそのまま使えるようにします'),
+                    value: c.settings.autoStartLocal,
+                    onChanged: (v) async {
+                      await c.saveSettings(
+                        c.settings.copyWith(autoStartLocal: v),
+                      );
+                    },
+                  ),
                 ],
                 const SizedBox(height: 12),
                 FilledButton.icon(

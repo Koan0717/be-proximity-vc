@@ -11,6 +11,8 @@ export interface ManagementApiDeps {
   updateConfig: (patch: Partial<RuntimeConfig>) => RuntimeConfig;
   setLink: (discordUserId: string, mcName: string) => Promise<void>;
   deleteLink: (discordUserId: string) => Promise<boolean>;
+  spawnDummy?: (playerName?: string) => Promise<string>;
+  clearDummy?: () => Promise<void>;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -45,7 +47,18 @@ function validateConfigPatch(
   const patch: Partial<RuntimeConfig> = {};
 
   const numField = (
-    key: Exclude<keyof RuntimeConfig, "selfEchoDebug">,
+    key:
+      | "minDistance"
+      | "maxDistance"
+      | "panStrength"
+      | "underwaterCutoffHz"
+      | "underwaterQ"
+      | "underwaterGainDb"
+      | "underwaterHysteresisMs"
+      | "gainSmoothMs"
+      | "filterSmoothMs"
+      | "caveReverbWet"
+      | "dummyEchoDelayMs",
     min: number,
     max: number,
   ): string | null => {
@@ -61,25 +74,35 @@ function validateConfigPatch(
     return null;
   };
 
+  const boolField = (
+    key: "selfEchoDebug" | "forceCaveReverb" | "dummySpeakerMode",
+  ): string | null => {
+    if (!(key in body)) return null;
+    if (typeof body[key] !== "boolean") {
+      return `${key} must be a boolean`;
+    }
+    patch[key] = body[key] as boolean;
+    return null;
+  };
+
   const checks = [
     numField("minDistance", 0, 100),
     numField("maxDistance", 1, 200),
+    numField("panStrength", 0, 1),
     numField("underwaterCutoffHz", 200, 4000),
     numField("underwaterQ", 0.3, 4.0),
     numField("underwaterGainDb", -6, 12),
     numField("underwaterHysteresisMs", 0, 1000),
     numField("gainSmoothMs", 1, 500),
     numField("filterSmoothMs", 1, 500),
+    numField("caveReverbWet", 0, 0.8),
+    numField("dummyEchoDelayMs", 40, 1000),
+    boolField("selfEchoDebug"),
+    boolField("forceCaveReverb"),
+    boolField("dummySpeakerMode"),
   ];
   for (const err of checks) {
     if (err) return { ok: false, error: err };
-  }
-
-  if ("selfEchoDebug" in body) {
-    if (typeof body.selfEchoDebug !== "boolean") {
-      return { ok: false, error: "selfEchoDebug must be a boolean" };
-    }
-    patch.selfEchoDebug = body.selfEchoDebug;
   }
 
   const nextMin = patch.minDistance ?? current.minDistance;
@@ -219,6 +242,43 @@ export class ManagementApiServer {
       } catch (err) {
         sendJson(res, 400, {
           error: err instanceof Error ? err.message : "Invalid JSON",
+        });
+      }
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/debug/dummy/spawn") {
+      if (!this.deps.spawnDummy) {
+        sendJson(res, 501, { error: "Dummy spawn not supported" });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const requestedName =
+          typeof body.playerName === "string" && body.playerName.trim()
+            ? body.playerName.trim()
+            : undefined;
+        const playerName = await this.deps.spawnDummy(requestedName);
+        sendJson(res, 200, { ok: true, playerName });
+      } catch (err) {
+        sendJson(res, 400, {
+          error: err instanceof Error ? err.message : "Failed to spawn dummy",
+        });
+      }
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/debug/dummy/clear") {
+      if (!this.deps.clearDummy) {
+        sendJson(res, 501, { error: "Dummy clear not supported" });
+        return;
+      }
+      try {
+        await this.deps.clearDummy();
+        sendJson(res, 200, { ok: true });
+      } catch (err) {
+        sendJson(res, 400, {
+          error: err instanceof Error ? err.message : "Failed to clear dummy",
         });
       }
       return;

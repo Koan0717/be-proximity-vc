@@ -199,6 +199,102 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Row(
                   children: [
+                    Text(
+                      '1 人テスト（防具立てデバッグ）',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const Spacer(),
+                    _StatusChip(
+                      label: snap?.config.dummySpeakerMode == true
+                          ? 'テスト中'
+                          : '停止中',
+                      ok: snap?.config.dummySpeakerMode == true &&
+                          snap?.dummy != null,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  '自分の現在地に防具立て (名前: VC_TEST / タグ: be_pvc_dummy) を出して、'
+                  '防具立てから自分の声が少し遅れて聞こえるようにします。\n'
+                  '離れたり、左右を向いたり、防具立てを水中・洞窟に置くと変化を確認できます。',
+                  style: TextStyle(fontSize: 12, color: Colors.white70),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: snap?.mcConnected == true
+                          ? () => c.spawnDummy()
+                          : null,
+                      icon: const Icon(Icons.accessibility_new),
+                      label: const Text('防具立てを召喚してテスト開始'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: snap?.mcConnected == true
+                          ? () => c.clearDummy()
+                          : null,
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('防具立てを消す'),
+                    ),
+                  ],
+                ),
+                if (snap?.dummy != null) ...[
+                  const SizedBox(height: 12),
+                  Builder(
+                    builder: (_) {
+                      final dummy = snap!.dummy!;
+                      final listener =
+                          snap.players.isNotEmpty ? snap.players.first : null;
+                      final distText = listener != null &&
+                              listener.dimension == dummy.dimension
+                          ? '${listener.position.distanceTo(dummy.position).toStringAsFixed(1)} m'
+                          : '別ディメンション';
+                      final dirText = listener != null
+                          ? dummy.directionFrom(listener)
+                          : '-';
+                      return Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          Chip(
+                            avatar: const Icon(Icons.social_distance, size: 16),
+                            label: Text('距離: $distText'),
+                          ),
+                          Chip(
+                            avatar: const Icon(Icons.explore, size: 16),
+                            label: Text('方向: $dirText'),
+                          ),
+                          if (dummy.isUnderwater)
+                            const Chip(
+                              avatar: Icon(Icons.water, size: 16),
+                              label: Text('防具立て: 水中'),
+                            ),
+                          if (dummy.inCave)
+                            const Chip(
+                              avatar: Icon(Icons.terrain, size: 16),
+                              label: Text('防具立て: 洞窟'),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
                     Text('現在の状態', style: Theme.of(context).textTheme.titleMedium),
                     const Spacer(),
                     _StatusChip(
@@ -260,6 +356,11 @@ class _HomeScreenState extends State<HomeScreen> {
                             if (p.isUnderwater)
                               const Chip(
                                 label: Text('水中', style: TextStyle(fontSize: 11)),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            if (p.inCave)
+                              const Chip(
+                                label: Text('洞窟', style: TextStyle(fontSize: 11)),
                                 visualDensity: VisualDensity.compact,
                               ),
                             if (mute?.isMuted == true)

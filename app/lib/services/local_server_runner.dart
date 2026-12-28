@@ -38,9 +38,14 @@ class LocalServerRunner {
     if (_process != null) return;
 
     _activeSecrets = secretsToRedact;
+    final distEntry = File('$serverNodeDir\\dist\\index.js');
+    final executable = distEntry.existsSync() ? 'node' : 'npm.cmd';
+    final args = distEntry.existsSync() ? ['dist/index.js'] : ['run', 'start'];
+    onLog('[App] 実行: $executable ${args.join(' ')}');
+
     final proc = await Process.start(
-      'npm.cmd',
-      ['run', 'start'],
+      executable,
+      args,
       workingDirectory: serverNodeDir,
       environment: envOverrides,
       runInShell: false,
