@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  BEDROCK_COMMAND_VERSION,
   buildActionbarCommand,
   buildQueryTargetForPlayerCommand,
   buildUnderwaterCommands,
@@ -16,7 +17,7 @@ test("createCommandRequest builds valid Bedrock payload", () => {
   assert.equal(req.header.messageType, "commandRequest");
   assert.equal(req.header.requestId, "req-123");
   assert.equal(req.header.version, 1);
-  assert.equal(req.body.version, 1);
+  assert.equal(req.body.version, BEDROCK_COMMAND_VERSION);
   assert.equal(req.body.commandLine, "querytarget @a");
   assert.equal(req.body.origin.type, "player");
 });
@@ -61,7 +62,7 @@ test("buildUnderwaterCommands removes uw tag first and uses anchored eyes", () =
   assert.ok(cmds[1].includes("^ ^ ^ water"));
   assert.ok(cmds[2].includes("anchored eyes"));
   assert.ok(cmds[2].includes("^ ^ ^ flowing_water"));
-  assert.equal(cmds[3], "testfor @a[tag=uw]");
+  assert.equal(cmds[3], "querytarget @a[tag=uw]");
 });
 
 test("command builders escape quotes and newlines", () => {

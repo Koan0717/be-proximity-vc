@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { FRAME_SAMPLES, SAMPLE_RATE } from "../dsp/audio-dsp.js";
+import { type ListenerSink, ProximityMixer, SILENCE_OPUS } from "../mixer/proximity-mixer.js";
+import type { PlayerState, VoiceMuteState } from "../types.js";
+
+function makeSine(freqHz: number, amplitude = 0.5): Float32Array {
+  const buf = new Float32Array(FRAME_SAMPLES);
+  for (let i = 0; i < FRAME_SAMPLES; i++) {
+    buf[i] = Math.sin((2 * Math.PI * freqHz * i) / SAMPLE_RATE) * amplitude;
+  }
+  return buf;
+}
+
+function pcmRms(pcm: Buffer): number {
+  let sum = 0;
+  const count = Math.floor(pcm.length / 2);
+  for (let i = 0; i < count; i++) {
+    const sample = pcm.readInt16LE(i * 2) / 32768;
+    sum += sample * sample;
+  }
+  return Math.sqrt(sum / Math.max(1, count));
+}
+
+function createFakeSink(): ListenerSink & {
+  sent: Buffer[];
+  encoded: Buffer[];
+  speakingEvents: boolean[];
+} {
+  const sent: Buffer[] = [];
+  const encoded: Buffer[] = [];
+  const speakingEvents: boolean[] = [];
+  return {
+    sent,
+    encoded,
+    speakingEvents,
+    encodePcm(pcm: Buffer): Buffer {
+      const copy = Buffer.from(pcm);
+      encoded.push(copy);
+      return copy;
+    },
+    sendOpusPacket(opus: Buffer): void {
+      sent.push(opus);
+    },
+    setSpeaking(speaking: boolean): void {
+      speakingEvents.push(speaking);
+    },
+  };
+}
+
+function makePlayer(
+  name: string,
+  x: number,
+  dimension = 0,
+  isUnderwater = false,
+): PlayerState {
+  return {
+    uniqueId: `uid-${name}`,
+    name,
+    position: { x, y: 64, z: 0 },
+    yRot: 0,
+    dimension,
+    isUnderwater,
+    updatedAt: 0,
+  };
+}
+
+test("ProximityMixer attenuates by distance and isolates dimensions", () => {
+  const links = new Map([
+    ["u1", "Alice"],
+    ["u2", "Bob"],
+  ]);
+  const mutes = new Map<string, VoiceMuteState>();
+  const mixer = new ProximityMixer(
+    () => ({ players: [], links, muteStates: mutes }),
+    { gainSmoothMs: 1 },
+  );
+
+  const bobSink = createFakeSink();
+  mixer.registerListener("u2", bobSink);
+
+  // 近い距離 (2m)
+  const nearPlayers = [makePlayer("Alice", 0), makePlayer("Bob", 2)];
+  for (let i = 0; i < 6; i++) {
+    mixer.pushSpeakerFrame("u1", makeSine(440));
+    mixer.mixSingleTick(nearPlayers, links, mutes);
+  }
+  const nearRms = pcmRms(bobSink.encoded.at(-1)!);
+
+  // 遠い距離 (12m)
+  const farPlayers = [makePlayer("Alice", 0), makePlayer("Bob", 12)];
+  for (let i = 0; i < 6; i++) {
+    mixer.pushSpeakerFrame("u1", makeSine(440));
+    mixer.mixSingleTick(farPlayers, links, mutes);
+  }
+  const farRms = pcmRms(bobSink.encoded.at(-1)!);
+  assert.ok(nearRms > farRms * 2, `expected near (${nearRms}) > 2 * far (${farRms})`);
+
+  // 別ディメンション（無音になり 5 回後に setSpeaking(false)）
+  const splitPlayers = [makePlayer("Alice", 0, 0), makePlayer("Bob", 2, 1)];
+  bobSink.sent.length = 0;
+  for (let i = 0; i < 12; i++) {
+    mixer.pushSpeakerFrame("u1", makeSine(440));
+    mixer.mixSingleTick(splitPlayers, links, mutes);
+  }
+  assert.ok(bobSink.sent.some((buf) => buf.equals(SILENCE_OPUS)));
+  assert.equal(bobSink.speakingEvents.at(-1), false);
+});
+
+test("ProximityMixer skips deafened listeners and supports selfEchoDebug", () => {
+  const links = new Map([["u1", "Alice"]]);
+  const mutes = new Map<string, VoiceMuteState>();
+  const mixer = new ProximityMixer(
+    () => ({ players: [], links, muteStates: mutes }),
+    { selfEchoDebug: true, gainSmoothMs: 1 },
+  );
+
+  const sink = createFakeSink();
+  mixer.registerListener("u1", sink);
+
+  for (let i = 0; i < 4; i++) {
+    mixer.pushSpeakerFrame("u1", makeSine(440));
+    mixer.mixSingleTick([makePlayer("Alice", 0)], links, mutes);
+  }
+  assert.ok(sink.encoded.length > 0);
+  const countBeforeDeaf = sink.encoded.length;
+
+  mutes.set("u1", {
+    selfMute: false,
+    selfDeaf: true,
+    serverMute: false,
+    serverDeaf: false,
+  });
+  for (let i = 0; i < 3; i++) {
+    mixer.pushSpeakerFrame("u1", makeSine(440));
+    mixer.mixSingleTick([makePlayer("Alice", 0)], links, mutes);
+  }
+  assert.equal(sink.encoded.length, countBeforeDeaf);
+});
+
+test("ProximityMixer muffles high frequencies when speaker or listener is underwater", () => {
+  const links = new Map([
+    ["u1", "Alice"],
+    ["u2", "Bob"],
+  ]);
+  const mutes = new Map<string, VoiceMuteState>();
+
+  const runScenario = (speakerUw: boolean, listenerUw: boolean): number => {
+    const mixer = new ProximityMixer(
+      () => ({ players: [], links, muteStates: mutes }),
+      {
+        gainSmoothMs: 1,
+        underwaterHysteresisMs: 0,
+        filterSmoothMs: 1,
+      },
+    );
+    const bobSink = createFakeSink();
+    mixer.registerListener("u2", bobSink);
+    const players = [
+      makePlayer("Alice", 0, 0, speakerUw),
+      makePlayer("Bob", 2, 0, listenerUw),
+    ];
+    for (let i = 0; i < 20; i++) {
+      mixer.pushSpeakerFrame("u1", makeSine(4000));
+      mixer.mixSingleTick(players, links, mutes);
+    }
+    return pcmRms(bobSink.encoded.at(-1)!);
+  };
+
+  const dryRms = runScenario(false, false);
+  const speakerUwRms = runScenario(true, false);
+  const bothUwRms = runScenario(true, true);
+
+  assert.ok(speakerUwRms < dryRms * 0.25, `expected speakerUw (${speakerUwRms}) << dry (${dryRms})`);
+  assert.ok(bothUwRms < speakerUwRms * 0.5, `expected bothUw (${bothUwRms}) < speakerUw (${speakerUwRms})`);
+});

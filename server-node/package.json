@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Step 0 verification tools and Node.js relay server for be-proximity-vc",
   "scripts": {
+    "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "test": "tsx --test src/__tests__/*.test.ts",

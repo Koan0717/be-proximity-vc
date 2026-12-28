@@ -77,11 +77,11 @@ export function panToStereoGains(pan: number): { left: number; right: number } {
 export class UnderwaterFilter {
   private readonly sampleRate: number;
   private readonly dryCutoffHz: number;
-  private readonly wetCutoffHz: number;
-  private readonly q: number;
-  private readonly wetGainLinear: number;
-  private readonly hysteresisMs: number;
-  private readonly smoothTauMs: number;
+  private wetCutoffHz: number;
+  private q: number;
+  private wetGainLinear: number;
+  private hysteresisMs: number;
+  private smoothTauMs: number;
 
   private active = false;
   private pendingState = false;
@@ -110,14 +110,30 @@ export class UnderwaterFilter {
   }) {
     this.sampleRate = options?.sampleRate ?? SAMPLE_RATE;
     this.dryCutoffHz = options?.dryCutoffHz ?? 18000;
-    this.wetCutoffHz = options?.wetCutoffHz ?? 900;
+    this.wetCutoffHz = options?.wetCutoffHz ?? 500;
     this.q = options?.q ?? 0.707;
-    const wetGainDb = options?.wetGainDb ?? 2;
+    const wetGainDb = options?.wetGainDb ?? 0;
     this.wetGainLinear = Math.pow(10, wetGainDb / 20);
     this.hysteresisMs = options?.hysteresisMs ?? 150;
     this.smoothTauMs = options?.smoothTauMs ?? 80;
     this.logFc = Math.log(this.dryCutoffHz);
     this.updateCoefficients(this.dryCutoffHz);
+  }
+
+  updateParams(params: {
+    wetCutoffHz?: number;
+    q?: number;
+    wetGainDb?: number;
+    hysteresisMs?: number;
+    smoothTauMs?: number;
+  }): void {
+    if (params.wetCutoffHz !== undefined) this.wetCutoffHz = params.wetCutoffHz;
+    if (params.q !== undefined) this.q = params.q;
+    if (params.wetGainDb !== undefined) {
+      this.wetGainLinear = Math.pow(10, params.wetGainDb / 20);
+    }
+    if (params.hysteresisMs !== undefined) this.hysteresisMs = params.hysteresisMs;
+    if (params.smoothTauMs !== undefined) this.smoothTauMs = params.smoothTauMs;
   }
 
   get isActive(): boolean {

@@ -10,7 +10,6 @@ import {
   createCommandRequest,
   parseListPlayers,
   parseQueryTargetDetails,
-  parseTestforVictims,
 } from "./protocol.js";
 
 interface PendingCommand {
@@ -51,7 +50,7 @@ export class BedrockWsBridge extends EventEmitter {
   private lastSentCommand: string | null = null;
 
   private readonly uniqueIdToName = new Map<string, string>();
-  private underwaterNames = new Set<string>();
+  private underwaterUniqueIds = new Set<string>();
   private players: PlayerState[] = [];
 
   private probeTimer: NodeJS.Timeout | null = null;
@@ -225,7 +224,7 @@ export class BedrockWsBridge extends EventEmitter {
     this.socket = ws;
     this.lastSentCommand = null;
     this.uniqueIdToName.clear();
-    this.underwaterNames.clear();
+    this.underwaterUniqueIds.clear();
     this.players = [];
 
     const remoteAddress = req.socket.remoteAddress ?? "unknown";
@@ -272,7 +271,10 @@ export class BedrockWsBridge extends EventEmitter {
 
       const body = parsed.body ?? {};
       const statusCode = typeof body.statusCode === "number" ? body.statusCode : 0;
-      if (statusCode !== 0 && !pending.commandLine.startsWith("testfor ")) {
+      const isExpectedEmptySelector =
+        pending.commandLine.startsWith("testfor ") ||
+        pending.commandLine === "querytarget @a[tag=uw]";
+      if (statusCode !== 0 && !isExpectedEmptySelector) {
         const msg =
           typeof body.statusMessage === "string" ? body.statusMessage : "";
         this.emit(
@@ -352,7 +354,7 @@ export class BedrockWsBridge extends EventEmitter {
           position: entry.position,
           yRot: entry.yRot,
           dimension: entry.dimension,
-          isUnderwater: this.underwaterNames.has(name),
+          isUnderwater: this.underwaterUniqueIds.has(entry.uniqueId),
           updatedAt: now,
         };
       });
@@ -395,7 +397,8 @@ export class BedrockWsBridge extends EventEmitter {
       for (const cmd of commands) {
         lastBody = await this.sendCommand(cmd);
       }
-      this.underwaterNames = new Set(parseTestforVictims(lastBody));
+      const uwEntries = parseQueryTargetDetails(lastBody.details);
+      this.underwaterUniqueIds = new Set(uwEntries.map((e) => e.uniqueId));
     } catch {
       // 切断・タイムアウト時は次周期で再試行
     } finally {

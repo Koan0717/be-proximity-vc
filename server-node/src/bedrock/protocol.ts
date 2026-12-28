@@ -32,6 +32,8 @@ export interface QueryTargetEntry {
   dimension: number;
 }
 
+export const BEDROCK_COMMAND_VERSION = 42;
+
 export function createCommandRequest(
   commandLine: string,
   requestId: string = randomUUID(),
@@ -44,7 +46,7 @@ export function createCommandRequest(
       messageType: "commandRequest",
     },
     body: {
-      version: 1,
+      version: BEDROCK_COMMAND_VERSION,
       commandLine,
       origin: {
         type: "player",
@@ -151,7 +153,7 @@ export function buildUnderwaterCommands(): string[] {
     "tag @a remove uw",
     "execute as @a at @s anchored eyes if block ^ ^ ^ water run tag @s add uw",
     "execute as @a at @s anchored eyes if block ^ ^ ^ flowing_water run tag @s add uw",
-    "testfor @a[tag=uw]",
+    "querytarget @a[tag=uw]",
   ];
 }
 

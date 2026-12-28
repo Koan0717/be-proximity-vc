@@ -13,6 +13,7 @@ node_modules/
 dist/
 server-node/node_modules/
 server-node/dist/
+server-node/data/
 
 # Rust
 core-rust/target/

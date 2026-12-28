@@ -28,16 +28,56 @@ export interface MixerConfig {
   filterSmoothMs: number;
 }
 
+export interface RuntimeConfig extends MixerConfig {
+  /** 1人での動作確認用（自分の声を自分にも返す） */
+  selfEchoDebug: boolean;
+}
+
 export const DEFAULT_MIXER_CONFIG: MixerConfig = {
   minDistance: 3,
   maxDistance: 24,
-  underwaterCutoffHz: 900,
+  underwaterCutoffHz: 500,
   underwaterQ: 0.707,
-  underwaterGainDb: 2,
+  underwaterGainDb: 0,
   underwaterHysteresisMs: 150,
   gainSmoothMs: 50,
   filterSmoothMs: 80,
 };
+
+export interface VoiceMuteState {
+  selfMute: boolean;
+  selfDeaf: boolean;
+  serverMute: boolean;
+  serverDeaf: boolean;
+}
+
+export interface RelaySlotStatus {
+  index: number;
+  botId: string;
+  channelId: string;
+  channelName: string;
+  assignedUserId: string | null;
+  connected: boolean;
+}
+
+export interface MixerStats {
+  tickCount: number;
+  activeSpeakers: number;
+  activeListeners: number;
+  encodeErrors: number;
+}
+
+export interface BridgeSnapshot {
+  engine: "node";
+  mcConnected: boolean;
+  players: PlayerState[];
+  slots: RelaySlotStatus[];
+  links: Record<string, string>;
+  muteStates: Record<string, VoiceMuteState>;
+  config: RuntimeConfig;
+  stats: MixerStats;
+  updatedAt: number;
+}
 
 export function dimensionName(dimension: DimensionId): string {
   switch (dimension) {
