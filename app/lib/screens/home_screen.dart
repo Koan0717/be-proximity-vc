@@ -385,10 +385,14 @@ class _HomeScreenState extends State<HomeScreen> {
                             s.connected ? Icons.record_voice_over : Icons.voice_over_off,
                             color: s.connected ? Colors.greenAccent : Colors.grey,
                           ),
-                          title: Text(s.channelName),
+                          title: Text(
+                            s.channelName.isNotEmpty
+                                ? s.channelName
+                                : '待機枠 #${s.index + 1}',
+                          ),
                           subtitle: Text(
                             s.assignedUserId == null
-                                ? '空き枠'
+                                ? '待機中（振り分け VC に入るとマイクラID名で作成）'
                                 : '使用中: user=${s.assignedUserId}',
                           ),
                         )),

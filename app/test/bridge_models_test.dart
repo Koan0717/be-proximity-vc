@@ -105,11 +105,35 @@ void main() {
   });
 
   test('DiscordBotHelper computes exact permission bits and invite URL', () {
-    expect(DiscordBotHelper.requiredPermissions, 19923984);
+    expect(DiscordBotHelper.requiredPermissions, 20007952);
     final url = DiscordBotHelper.buildInviteUrl('123456789');
     expect(url, contains('client_id=123456789'));
-    expect(url, contains('permissions=19923984'));
+    expect(url, contains('permissions=20007952'));
     expect(url, contains('scope=bot%20applications.commands'));
+  });
+
+  test('Discord guild and channel options parse API JSON cleanly', () {
+    final g = DiscordGuildOption.fromJson({'id': '999', 'name': 'Test Server'});
+    expect(g.id, '999');
+    expect(g.name, 'Test Server');
+
+    final vc = DiscordChannelOption.fromJson({
+      'id': '111',
+      'name': '振り分けVC',
+      'type': 2,
+      'parent_id': '222',
+      'position': 3,
+    });
+    expect(vc.isVoice, isTrue);
+    expect(vc.isCategory, isFalse);
+
+    final cat = DiscordChannelOption.fromJson({
+      'id': '222',
+      'name': '通話カテゴリ',
+      'type': 4,
+      'position': 0,
+    });
+    expect(cat.isCategory, isTrue);
   });
 
   test('redactSecrets masks configured tokens cleanly', () {

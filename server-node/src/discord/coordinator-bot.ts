@@ -16,14 +16,36 @@ import type { ServerConfig } from "../config.js";
 import type { ProximityMixer } from "../mixer/proximity-mixer.js";
 import type { LinkStore } from "../store/link-store.js";
 import type { RelaySlotStatus, VoiceMuteState } from "../types.js";
+import {
+  PANEL_BTN_PROXY_LINK,
+  PANEL_BTN_SELF_LINK,
+  PANEL_EMBED_TITLE,
+  PANEL_INPUT_MC_NAME,
+  PANEL_INPUT_TARGET_DISCORD_ID,
+  PANEL_MODAL_PROXY_LINK,
+  PANEL_MODAL_SELF_LINK,
+  buildLinkPanelPayload,
+  buildProxyLinkModal,
+  buildSelfLinkModal,
+  canUseProxyLink,
+  extractDiscordUserId,
+  sanitizeVoiceChannelName,
+} from "./link-panel.js";
 import { RelayBot } from "./relay-bot.js";
+
+const ABSENT_DELETE_GRACE_MS = 10_000;
+const MAX_RENAME_COUNT = 2;
 
 interface PoolSlot {
   index: number;
   bot: RelayBot;
   channelId: string;
   channelName: string;
+  isDynamic: boolean;
   assignedUserId: string | null;
+  userInVc: boolean;
+  bothAbsentSince: number | null;
+  renameCount: number;
 }
 
 export class CoordinatorBot {
@@ -39,7 +61,9 @@ export class CoordinatorBot {
   private readonly userToSlot = new Map<string, PoolSlot>();
 
   private restChain: Promise<void> = Promise.resolve();
+  private cleanupTimer: NodeJS.Timeout | null = null;
   private guild: Guild | null = null;
+  private privateParentId: string | null = null;
   private stopped = false;
 
   constructor(deps: {
@@ -100,7 +124,6 @@ export class CoordinatorBot {
     this.guild = await this.client.guilds.fetch(this.config.guildId);
     console.log(`[Coordinator] ログイン成功: ${this.client.user?.tag}`);
 
-    // 中継Botの起動（COORDINATOR_AS_RELAY=true なら Slot 0 は司令BotのClientを再利用）
     for (const token of this.config.relayTokens) {
       const reuseCoordinator =
         this.config.coordinatorAsRelay && token === this.config.coordinatorToken;
@@ -114,10 +137,15 @@ export class CoordinatorBot {
       );
     }
 
-    await this.enqueueRest(() => this.ensurePrivateVcPool());
+    await this.enqueueRest(() => this.setupVcPoolAndLobby());
     await this.enqueueRest(() => this.registerSlashCommands());
+    await this.enqueueRest(() => this.ensureLobbyPanel());
 
-    // 起動時点でロビーにすでにいるユーザーを取り込む
+    this.cleanupTimer = setInterval(() => {
+      void this.sweepAbsentSlots();
+    }, 1000);
+
+    // 起動時点で振り分け VC にすでにいるユーザーを取り込む
     const lobby = this.guild.channels.cache.get(this.config.lobbyVcId);
     if (lobby && lobby.isVoiceBased()) {
       for (const member of lobby.members.values()) {
@@ -129,14 +157,31 @@ export class CoordinatorBot {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    for (const slot of this.slots) {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+
+    const activeSlots = [...this.slots];
+    this.slots.length = 0;
+    this.userToSlot.clear();
+
+    for (const slot of activeSlots) {
       if (slot.assignedUserId) {
         this.mixer.unregisterListener(slot.assignedUserId);
       }
       slot.bot.detach();
+      if (slot.isDynamic && slot.channelId && this.guild) {
+        try {
+          const ch = this.guild.channels.cache.get(slot.channelId);
+          if (ch) {
+            await ch.delete("be-proximity-vc 停止による個別VC削除");
+          }
+        } catch {
+          // 既に削除済みなら無視
+        }
+      }
     }
-    this.slots.length = 0;
-    this.userToSlot.clear();
 
     for (const relay of this.relayBots) {
       await relay.destroy();
@@ -145,7 +190,42 @@ export class CoordinatorBot {
     await this.client.destroy();
   }
 
-  private async ensurePrivateVcPool(): Promise<void> {
+  /**
+   * 紐付け完了・更新時に、現在開いている個別 VC があればマイクラ ID へリネームする。
+   */
+  async onUserLinked(discordUserId: string, mcName: string): Promise<void> {
+    const slot = this.userToSlot.get(discordUserId);
+    if (!slot || !slot.isDynamic || !slot.channelId || !this.guild) return;
+
+    const desiredName = sanitizeVoiceChannelName(mcName);
+    if (slot.channelName === desiredName) return;
+    if (slot.renameCount >= MAX_RENAME_COUNT) {
+      console.warn(
+        `[Coordinator] リネーム上限に達したためスキップしました (${slot.channelName} -> ${desiredName})`,
+      );
+      return;
+    }
+
+    slot.bothAbsentSince = null;
+    await this.enqueueRest(async () => {
+      if (!this.guild || !slot.channelId) return;
+      const ch = this.guild.channels.cache.get(slot.channelId);
+      if (!ch || !ch.isVoiceBased()) return;
+      try {
+        await ch.setName(desiredName, "be-proximity-vc マイクラID紐付け反映");
+        slot.channelName = desiredName;
+        slot.renameCount++;
+        console.log(`[Coordinator] 個別VC名を更新: -> ${desiredName}`);
+      } catch (err) {
+        console.warn(
+          "[Coordinator] 個別VC名変更失敗:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    });
+  }
+
+  private async setupVcPoolAndLobby(): Promise<void> {
     if (!this.guild) return;
     await this.guild.channels.fetch();
 
@@ -156,88 +236,122 @@ export class CoordinatorBot {
       );
     }
 
-    const parentId = this.config.privateCategoryId ?? lobbyChannel.parentId ?? null;
-    const needed = this.relayBots.length;
-    const allRelayBotIds = this.relayBots.map((b) => b.botId);
+    this.privateParentId =
+      this.config.privateCategoryId ?? lobbyChannel.parentId ?? null;
 
-    const resolvedChannels: VoiceBasedChannel[] = [];
     if (this.config.privateVcIds.length > 0) {
-      for (let i = 0; i < Math.min(needed, this.config.privateVcIds.length); i++) {
+      // 明示的に既存 VC が指定されている場合は固定プールとして使う
+      for (
+        let i = 0;
+        i < Math.min(this.relayBots.length, this.config.privateVcIds.length);
+        i++
+      ) {
         const ch = this.guild.channels.cache.get(this.config.privateVcIds[i]);
         if (!ch || !ch.isVoiceBased()) {
-          throw new Error(`個別VC (${this.config.privateVcIds[i]}) が見つかりません。`);
+          throw new Error(
+            `個別VC (${this.config.privateVcIds[i]}) が見つかりません。`,
+          );
         }
-        resolvedChannels.push(ch);
+        const bot = this.relayBots[i];
+        await ch.permissionOverwrites.edit(this.guild.roles.everyone.id, {
+          Connect: false,
+        });
+        await ch.permissionOverwrites.edit(bot.botId, {
+          ViewChannel: true,
+          Connect: true,
+          Speak: true,
+          SendMessages: true,
+          EmbedLinks: true,
+          ReadMessageHistory: true,
+        });
+        this.slots.push({
+          index: i,
+          bot,
+          channelId: ch.id,
+          channelName: ch.name,
+          isDynamic: false,
+          assignedUserId: null,
+          userInVc: false,
+          bothAbsentSince: null,
+          renameCount: 0,
+        });
       }
-    }
-
-    // 足りない分は同じカテゴリ内の be-vc-1..N を探すか新規作成して使い回す
-    for (let i = resolvedChannels.length; i < needed; i++) {
-      const targetName = `be-vc-${i + 1}`;
-      const existing = this.guild.channels.cache.find(
-        (ch) =>
-          ch.type === ChannelType.GuildVoice &&
-          ch.name === targetName &&
-          (parentId ? ch.parentId === parentId : true),
+      console.log(
+        `[Coordinator] 固定個別VCプール準備完了: ${this.slots.length}枠`,
       );
-      if (existing && existing.isVoiceBased()) {
-        resolvedChannels.push(existing);
-        continue;
-      }
-
-      const permissionOverwrites = [
-        {
-          id: this.guild.roles.everyone.id,
-          deny: [PermissionFlagsBits.Connect],
-        },
-        ...allRelayBotIds.map((botId) => ({
-          id: botId,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.Connect,
-            PermissionFlagsBits.Speak,
-          ],
-        })),
-      ];
-
-      const created = await this.guild.channels.create({
-        name: targetName,
-        type: ChannelType.GuildVoice,
-        parent: parentId ?? undefined,
-        permissionOverwrites,
-        reason: "be-proximity-vc 個別VCプール作成",
-      });
-      resolvedChannels.push(created);
-      console.log(`[Coordinator] 個別VCを作成しました: ${created.name} (${created.id})`);
+      return;
     }
 
-    // 既存VCにもRelay Botの入室・発言権限を確実に付ける
-    for (let i = 0; i < resolvedChannels.length; i++) {
-      const ch = resolvedChannels[i];
-      const bot = this.relayBots[i];
-      if (!bot) break;
-
-      await ch.permissionOverwrites.edit(this.guild.roles.everyone.id, {
-        Connect: false,
-      });
-      await ch.permissionOverwrites.edit(bot.botId, {
-        ViewChannel: true,
-        Connect: true,
-        Speak: true,
-      });
-
+    // デフォルト: 起動時は空の VC を作らず、振り分け VC に入ったらマイクラ名で 1 つずつ作成
+    for (let i = 0; i < this.relayBots.length; i++) {
       this.slots.push({
         index: i,
-        bot,
-        channelId: ch.id,
-        channelName: ch.name,
+        bot: this.relayBots[i],
+        channelId: "",
+        channelName: "",
+        isDynamic: true,
         assignedUserId: null,
+        userInVc: false,
+        bothAbsentSince: null,
+        renameCount: 0,
       });
     }
-
     console.log(
-      `[Coordinator] 個別VCプール準備完了: ${this.slots.length}枠 (同時接続上限 ${this.slots.length}人)`,
+      `[Coordinator] 動的個別VCモード準備完了: 最大 ${this.slots.length}人同時通話（入室時にマイクラID名で自動作成）`,
     );
+  }
+
+  private async ensureLobbyPanel(): Promise<void> {
+    if (!this.guild) return;
+    const lobby = this.guild.channels.cache.get(this.config.lobbyVcId);
+    if (!lobby || lobby.type !== ChannelType.GuildVoice) return;
+
+    const payload = buildLinkPanelPayload({
+      mcConnected: this.bedrock.isConnected,
+      mcWsPort: this.config.mcWsPort,
+      isPrivateVc: false,
+    });
+
+    try {
+      const recent = await lobby.messages.fetch({ limit: 15 });
+      const existing = recent.find(
+        (m) =>
+          m.author.id === this.client.user?.id &&
+          m.embeds.some((e) => e.title === PANEL_EMBED_TITLE),
+      );
+      if (existing) {
+        await existing.edit(payload);
+        console.log("[Coordinator] 振り分けVCの接続・紐づけパネルを更新しました");
+      } else {
+        await lobby.send(payload);
+        console.log("[Coordinator] 振り分けVCのテキストチャットにパネルを投稿しました");
+      }
+    } catch (err) {
+      console.warn(
+        "[Coordinator] 振り分けVCにパネルを投稿できませんでした（Botに「メッセージを送信」「埋め込みリンク」「メッセージ履歴を読む」権限があるか確認してください）:",
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  private async postPrivateVcPanel(
+    channel: VoiceBasedChannel,
+    mcName: string | null,
+  ): Promise<void> {
+    const payload = buildLinkPanelPayload({
+      mcConnected: this.bedrock.isConnected,
+      mcWsPort: this.config.mcWsPort,
+      isPrivateVc: true,
+      mcName,
+    });
+    try {
+      await channel.send(payload);
+    } catch (err) {
+      console.warn(
+        "[Coordinator] 個別VCに案内パネルを投稿できませんでした:",
+        err instanceof Error ? err.message : err,
+      );
+    }
   }
 
   private async registerSlashCommands(): Promise<void> {
@@ -258,15 +372,94 @@ export class CoordinatorBot {
       new SlashCommandBuilder()
         .setName("vc-status")
         .setDescription("近接VCの接続・紐付け状況を確認します"),
+      new SlashCommandBuilder()
+        .setName("vc-panel")
+        .setDescription("このチャンネルに接続・紐づけパネルを設置します（管理者用）"),
     ].map((c) => c.toJSON());
 
     await this.guild.commands.set(commands);
-    console.log("[Coordinator] スラッシュコマンド登録完了 (/link, /unlink, /vc-status)");
+    console.log(
+      "[Coordinator] スラッシュコマンド登録完了 (/link, /unlink, /vc-status, /vc-panel)",
+    );
   }
 
   private async handleInteraction(interaction: Interaction): Promise<void> {
-    if (!interaction.isChatInputCommand()) return;
     if (interaction.guildId !== this.config.guildId) return;
+
+    // 1. パネルのボタン押下
+    if (interaction.isButton()) {
+      if (interaction.customId === PANEL_BTN_SELF_LINK) {
+        await interaction.showModal(buildSelfLinkModal());
+        return;
+      }
+      if (interaction.customId === PANEL_BTN_PROXY_LINK) {
+        if (!canUseProxyLink(interaction.memberPermissions)) {
+          await interaction.reply({
+            content:
+              "「代理紐づけ」はサーバー管理者、または「メンバーを移動」権限を持つ人だけ使えます。",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.showModal(buildProxyLinkModal());
+        return;
+      }
+      return;
+    }
+
+    // 2. 紐づけモーダル送信
+    if (interaction.isModalSubmit()) {
+      if (interaction.customId === PANEL_MODAL_SELF_LINK) {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const mcName = interaction.fields.getTextInputValue(PANEL_INPUT_MC_NAME).trim();
+        if (!mcName) {
+          await interaction.editReply("マイクラのIDを入力してください。");
+          return;
+        }
+        await this.linkStore.setLink(interaction.user.id, mcName);
+        await this.onUserLinked(interaction.user.id, mcName);
+        await interaction.editReply(
+          `本人紐づけ完了: **${mcName}**\n${this.bedrock.isConnected ? "そのまま近接VCで通話できます！" : "ホストが `/wsserver` で接続すると通話が連動します。"}`,
+        );
+        return;
+      }
+
+      if (interaction.customId === PANEL_MODAL_PROXY_LINK) {
+        if (!canUseProxyLink(interaction.memberPermissions)) {
+          await interaction.reply({
+            content: "権限がありません。",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const rawTarget = interaction.fields
+          .getTextInputValue(PANEL_INPUT_TARGET_DISCORD_ID)
+          .trim();
+        const targetId = extractDiscordUserId(rawTarget);
+        const mcName = interaction.fields.getTextInputValue(PANEL_INPUT_MC_NAME).trim();
+        if (!targetId) {
+          await interaction.editReply(
+            "相手の Discord ID が正しくありません（数字のID、または `<@ID>` 形式で入力してください）。",
+          );
+          return;
+        }
+        if (!mcName) {
+          await interaction.editReply("マイクラのIDを入力してください。");
+          return;
+        }
+        await this.linkStore.setLink(targetId, mcName);
+        await this.onUserLinked(targetId, mcName);
+        await interaction.editReply(
+          `代理紐づけ完了: <@${targetId}> (\`${targetId}\`) ↔ **${mcName}**`,
+        );
+        return;
+      }
+      return;
+    }
+
+    // 3. スラッシュコマンド
+    if (!interaction.isChatInputCommand()) return;
 
     if (interaction.commandName === "link") {
       const mcName = interaction.options.getString("name", true).trim();
@@ -278,8 +471,9 @@ export class CoordinatorBot {
         return;
       }
       await this.linkStore.setLink(interaction.user.id, mcName);
+      await this.onUserLinked(interaction.user.id, mcName);
       await interaction.reply({
-        content: `紐付け完了: **${mcName}**\nロビー VC に入ると自動で個別 VC へ移動します。`,
+        content: `紐付け完了: **${mcName}**\n振り分け VC に入ると自動でマイクラID名の個別 VC を作って移動します。`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -303,11 +497,40 @@ export class CoordinatorBot {
       await interaction.reply({
         content: [
           `マイクラ連携名: **${mcName}**`,
-          `個別VCプール: **${used} / ${this.slots.length}** 使用中`,
+          `個別VC枠: **${used} / ${this.slots.length}** 使用中`,
           `マイクラワールド: **${mcStatus}** (${this.bedrock.latestPlayers.length}人検出)`,
         ].join("\n"),
         flags: MessageFlags.Ephemeral,
       });
+      return;
+    }
+
+    if (interaction.commandName === "vc-panel") {
+      if (!canUseProxyLink(interaction.memberPermissions)) {
+        await interaction.reply({
+          content: "このコマンドは管理者またはメンバー移動権限を持つ人だけ使えます。",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const payload = buildLinkPanelPayload({
+        mcConnected: this.bedrock.isConnected,
+        mcWsPort: this.config.mcWsPort,
+        isPrivateVc: false,
+      });
+      const ch = interaction.channel;
+      if (ch && ch.isSendable()) {
+        await ch.send(payload);
+        await interaction.reply({
+          content: "接続・紐づけパネルを設置しました。",
+          flags: MessageFlags.Ephemeral,
+        });
+      } else {
+        await interaction.reply({
+          content: "このチャンネルには送信できません。",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
     }
   }
 
@@ -333,16 +556,43 @@ export class CoordinatorBot {
     const oldChannelId = oldState.channelId;
     if (newChannelId === oldChannelId) return;
 
-    // 1. ロビー VC に入ったら空き個別 VC へ自動移動
+    // 1. 振り分け VC に入ったら個別 VC を作成（または既存を再利用）して自動移動
     if (newChannelId === this.config.lobbyVcId) {
       await this.assignUserToSlot(userId, newState);
       return;
     }
 
-    // 2. 割り当て済みの個別 VC から抜けたら枠を解放
     const slot = this.userToSlot.get(userId);
-    if (slot && newChannelId !== slot.channelId) {
-      await this.releaseUserSlot(userId);
+    if (!slot) return;
+
+    // 2. 自分の既存個別 VC に戻ってきた場合（削除猶予中）
+    if (newChannelId === slot.channelId && slot.channelId) {
+      slot.userInVc = true;
+      slot.bothAbsentSince = null;
+      this.mixer.registerListener(userId, slot.bot);
+      try {
+        await slot.bot.attachToChannel(
+          this.config.guildId,
+          slot.channelId,
+          userId,
+          (speakerId, monoFrame) => {
+            this.mixer.pushSpeakerFrame(speakerId, monoFrame);
+          },
+        );
+      } catch (err) {
+        console.warn(
+          `[Coordinator] 個別VC再接続失敗 (user=${userId}):`,
+          err instanceof Error ? err.message : err,
+        );
+      }
+      return;
+    }
+
+    // 3. 個別 VC から抜けた → 音声中継だけ即時停止。VC削除は「マイクラにも10秒不在」で sweep が行う
+    if (oldChannelId === slot.channelId && newChannelId !== slot.channelId) {
+      slot.userInVc = false;
+      this.mixer.unregisterListener(userId);
+      slot.bot.detach();
     }
   }
 
@@ -358,28 +608,101 @@ export class CoordinatorBot {
 
     if (!slot) {
       console.warn(
-        `[Coordinator] 空き個別VCがありません (上限 ${this.slots.length}人): user=${userId}`,
+        `[Coordinator] 空きBot枠がありません (上限 ${this.slots.length}人): user=${userId}`,
       );
       return;
     }
 
     slot.assignedUserId = userId;
+    slot.userInVc = true;
+    slot.bothAbsentSince = null;
     this.userToSlot.set(userId, slot);
+
+    const linkedMcName = this.linkStore.getMcName(userId) ?? null;
 
     try {
       await this.enqueueRest(async () => {
         if (!this.guild) return;
-        const ch = this.guild.channels.cache.get(slot.channelId);
-        if (ch && ch.isVoiceBased()) {
-          await ch.permissionOverwrites.edit(userId, {
-            ViewChannel: true,
-            Connect: true,
-            Speak: true,
+        const member =
+          voiceState.member ?? (await this.guild.members.fetch(userId));
+
+        if (slot.isDynamic && !slot.channelId) {
+          const desiredName = linkedMcName
+            ? sanitizeVoiceChannelName(linkedMcName)
+            : sanitizeVoiceChannelName(`未連携-${member.displayName}`, "未連携-vc");
+
+          const botIds = Array.from(
+            new Set([
+              ...(this.client.user?.id ? [this.client.user.id] : []),
+              ...this.relayBots.map((b) => b.botId),
+            ]),
+          );
+
+          const created = await this.guild.channels.create({
+            name: desiredName,
+            type: ChannelType.GuildVoice,
+            parent: this.privateParentId ?? undefined,
+            permissionOverwrites: [
+              {
+                id: this.guild.roles.everyone.id,
+                deny: [PermissionFlagsBits.Connect],
+              },
+              {
+                id: userId,
+                allow: [
+                  PermissionFlagsBits.ViewChannel,
+                  PermissionFlagsBits.Connect,
+                  PermissionFlagsBits.Speak,
+                  PermissionFlagsBits.SendMessages,
+                  PermissionFlagsBits.ReadMessageHistory,
+                ],
+              },
+              ...botIds.map((botId) => ({
+                id: botId,
+                allow: [
+                  PermissionFlagsBits.ViewChannel,
+                  PermissionFlagsBits.Connect,
+                  PermissionFlagsBits.Speak,
+                  PermissionFlagsBits.SendMessages,
+                  PermissionFlagsBits.EmbedLinks,
+                  PermissionFlagsBits.ReadMessageHistory,
+                  PermissionFlagsBits.ManageChannels,
+                ],
+              })),
+            ],
+            reason: "be-proximity-vc 個別VC作成",
           });
+          slot.channelId = created.id;
+          slot.channelName = created.name;
+          slot.renameCount = 0;
+          console.log(
+            `[Coordinator] 個別VCを作成: ${created.name} (${created.id})`,
+          );
+
+          if (!linkedMcName || !this.bedrock.isConnected) {
+            await this.postPrivateVcPanel(created, linkedMcName);
+          }
+        } else {
+          const ch = this.guild.channels.cache.get(slot.channelId);
+          if (ch && ch.isVoiceBased()) {
+            await ch.permissionOverwrites.edit(userId, {
+              ViewChannel: true,
+              Connect: true,
+              Speak: true,
+              SendMessages: true,
+              ReadMessageHistory: true,
+            });
+            if (!linkedMcName || !this.bedrock.isConnected) {
+              await this.postPrivateVcPanel(ch, linkedMcName);
+            }
+          }
         }
-        const member = voiceState.member ?? (await this.guild.members.fetch(userId));
+
         if (member.voice.channelId !== slot.channelId) {
-          await member.voice.setChannel(slot.channelId, "be-proximity-vc 自動移動");
+          await member.voice.setChannel(
+            slot.channelId,
+            "be-proximity-vc 自動移動",
+          );
         }
       });
 
@@ -401,31 +724,89 @@ export class CoordinatorBot {
         `[Coordinator] 個別VC割当エラー (user=${userId}):`,
         err instanceof Error ? err.message : err,
       );
-      await this.releaseUserSlot(userId);
+      await this.releaseAndCleanupSlot(userId);
     }
   }
 
-  private async releaseUserSlot(userId: string): Promise<void> {
+  private async sweepAbsentSlots(): Promise<void> {
+    if (this.stopped) return;
+    const now = Date.now();
+    const toDelete: string[] = [];
+
+    for (const slot of this.slots) {
+      const userId = slot.assignedUserId;
+      if (!userId) continue;
+
+      const mcName = this.linkStore.getMcName(userId);
+      const inMc =
+        this.bedrock.isConnected &&
+        mcName !== undefined &&
+        this.bedrock.latestPlayers.some(
+          (p) => p.name.toLowerCase() === mcName.toLowerCase(),
+        );
+
+      if (slot.userInVc || inMc) {
+        slot.bothAbsentSince = null;
+        continue;
+      }
+
+      slot.bothAbsentSince ??= now;
+      if (now - slot.bothAbsentSince >= ABSENT_DELETE_GRACE_MS) {
+        toDelete.push(userId);
+      }
+    }
+
+    for (const userId of toDelete) {
+      await this.releaseAndCleanupSlot(userId);
+    }
+  }
+
+  private async releaseAndCleanupSlot(userId: string): Promise<void> {
     const slot = this.userToSlot.get(userId);
     if (!slot) return;
 
     this.userToSlot.delete(userId);
+    const channelId = slot.channelId;
+    const oldName = slot.channelName;
+
     slot.assignedUserId = null;
+    slot.userInVc = false;
+    slot.bothAbsentSince = null;
+    slot.renameCount = 0;
+
     this.mixer.unregisterListener(userId);
     slot.bot.detach();
 
+    if (slot.isDynamic) {
+      slot.channelId = "";
+      slot.channelName = "";
+      if (channelId) {
+        await this.enqueueRest(async () => {
+          if (!this.guild) return;
+          const ch = this.guild.channels.cache.get(channelId);
+          if (!ch) return;
+          try {
+            await ch.delete("be-proximity-vc VC・マイクラ両方不在のため自動削除");
+            console.log(`[Coordinator] 個別VCを自動削除: ${oldName}`);
+          } catch {
+            // 既に削除済みなら無視
+          }
+        });
+      }
+      return;
+    }
+
     await this.enqueueRest(async () => {
-      if (!this.guild) return;
-      const ch = this.guild.channels.cache.get(slot.channelId);
+      if (!this.guild || !channelId) return;
+      const ch = this.guild.channels.cache.get(channelId);
       if (ch && ch.isVoiceBased()) {
         try {
           await ch.permissionOverwrites.delete(userId);
         } catch {
-          // 既に削除済み・退出済みなら無視
+          // 既に削除済みなら無視
         }
       }
     });
-
-    console.log(`[Coordinator] 枠解放: user=${userId} <- ${slot.channelName}`);
+    console.log(`[Coordinator] 枠解放: user=${userId} <- ${oldName}`);
   }
 }

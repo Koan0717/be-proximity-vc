@@ -157,10 +157,59 @@ class ManagementApiClient {
   }
 }
 
+class DiscordGuildOption {
+  const DiscordGuildOption({required this.id, required this.name});
+
+  final String id;
+  final String name;
+
+  factory DiscordGuildOption.fromJson(Map<String, dynamic> json) {
+    return DiscordGuildOption(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+    );
+  }
+}
+
+class DiscordChannelOption {
+  const DiscordChannelOption({
+    required this.id,
+    required this.name,
+    required this.type,
+    this.parentId,
+    this.position = 0,
+  });
+
+  final String id;
+  final String name;
+  final int type;
+  final String? parentId;
+  final int position;
+
+  bool get isVoice => type == 2;
+  bool get isCategory => type == 4;
+
+  factory DiscordChannelOption.fromJson(Map<String, dynamic> json) {
+    return DiscordChannelOption(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      type: (json['type'] as num?)?.toInt() ?? 0,
+      parentId: json['parent_id']?.toString(),
+      position: (json['position'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class DiscordBotHelper {
-  /// チャンネル管理 + チャンネル閲覧 + 接続 + 発言 + メンバー移動
-  static const int requiredPermissions =
-      (1 << 4) | (1 << 10) | (1 << 20) | (1 << 21) | (1 << 24); // 19923984
+  /// チャンネル管理 + チャンネル閲覧 + メッセージ送信 + 埋め込みリンク + メッセージ履歴 + 接続 + 発言 + メンバー移動
+  static const int requiredPermissions = (1 << 4) |
+      (1 << 10) |
+      (1 << 11) |
+      (1 << 14) |
+      (1 << 16) |
+      (1 << 20) |
+      (1 << 21) |
+      (1 << 24); // 20007952
 
   static const String developerPortalUrl =
       'https://discord.com/developers/applications';
@@ -195,6 +244,66 @@ class DiscordBotHelper {
         username: data['username']?.toString() ?? '',
         discriminator: data['discriminator']?.toString() ?? '0',
       );
+    } finally {
+      if (shouldClose) client.close();
+    }
+  }
+
+  static Future<List<DiscordGuildOption>> fetchBotGuilds(
+    String token, {
+    http.Client? httpClient,
+  }) async {
+    final client = httpClient ?? http.Client();
+    final shouldClose = httpClient == null;
+    try {
+      final res = await client
+          .get(
+            Uri.parse('https://discord.com/api/v10/users/@me/guilds'),
+            headers: {'Authorization': 'Bot ${token.trim()}'},
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 401) {
+        throw Exception('Bot トークンが無効です。');
+      }
+      if (res.statusCode != 200) {
+        throw Exception('サーバー一覧の取得に失敗しました (${res.statusCode})');
+      }
+      final raw = jsonDecode(res.body) as List<dynamic>;
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(DiscordGuildOption.fromJson)
+          .where((g) => g.id.isNotEmpty)
+          .toList();
+    } finally {
+      if (shouldClose) client.close();
+    }
+  }
+
+  static Future<List<DiscordChannelOption>> fetchGuildChannels(
+    String token,
+    String guildId, {
+    http.Client? httpClient,
+  }) async {
+    final client = httpClient ?? http.Client();
+    final shouldClose = httpClient == null;
+    try {
+      final res = await client
+          .get(
+            Uri.parse('https://discord.com/api/v10/guilds/${guildId.trim()}/channels'),
+            headers: {'Authorization': 'Bot ${token.trim()}'},
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) {
+        throw Exception('チャンネル一覧の取得に失敗しました (${res.statusCode})');
+      }
+      final raw = jsonDecode(res.body) as List<dynamic>;
+      final list = raw
+          .whereType<Map<String, dynamic>>()
+          .map(DiscordChannelOption.fromJson)
+          .where((c) => c.id.isNotEmpty && (c.isVoice || c.isCategory))
+          .toList();
+      list.sort((a, b) => a.position.compareTo(b.position));
+      return list;
     } finally {
       if (shouldClose) client.close();
     }
