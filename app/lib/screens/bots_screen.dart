@@ -20,7 +20,13 @@ class _BotsScreenState extends State<BotsScreen> {
   late final TextEditingController _categoryCtrl;
   late final TextEditingController _serverPathCtrl;
   final _newTokenCtrl = TextEditingController();
+
   bool _verifying = false;
+  bool _loadingDiscord = false;
+  List<DiscordGuildOption> _guilds = const [];
+  List<DiscordChannelOption> _voiceChannels = const [];
+  List<DiscordChannelOption> _categories = const [];
+  String? _discordStatus;
 
   @override
   void initState() {
@@ -30,6 +36,10 @@ class _BotsScreenState extends State<BotsScreen> {
     _lobbyCtrl = TextEditingController(text: s.lobbyVcId);
     _categoryCtrl = TextEditingController(text: s.privateCategoryId);
     _serverPathCtrl = TextEditingController(text: s.serverNodePath);
+
+    if (_coordinatorToken != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _refreshGuilds());
+    }
   }
 
   @override
@@ -42,6 +52,86 @@ class _BotsScreenState extends State<BotsScreen> {
     super.dispose();
   }
 
+  String? get _coordinatorToken {
+    final bots = widget.controller.settings.bots;
+    if (bots.isEmpty) return null;
+    final coord = bots.firstWhere(
+      (b) => b.isCoordinator,
+      orElse: () => bots.first,
+    );
+    return coord.token.trim().isEmpty ? null : coord.token.trim();
+  }
+
+  Future<void> _refreshGuilds() async {
+    final token = _coordinatorToken;
+    if (token == null) {
+      setState(() {
+        _guilds = const [];
+        _voiceChannels = const [];
+        _categories = const [];
+        _discordStatus = '先に Bot トークンを追加するとサーバー一覧が自動で表示されます。';
+      });
+      return;
+    }
+
+    setState(() {
+      _loadingDiscord = true;
+      _discordStatus = null;
+    });
+    try {
+      final guilds = await DiscordBotHelper.fetchBotGuilds(token);
+      if (!mounted) return;
+      setState(() => _guilds = guilds);
+
+      if (guilds.isEmpty) {
+        setState(() {
+          _voiceChannels = const [];
+          _categories = const [];
+          _discordStatus = 'この Bot はまだどのサーバーにも参加していません。「招待」ボタンから参加させて再読込してください。';
+        });
+        return;
+      }
+
+      var targetGuildId = widget.controller.settings.guildId.trim();
+      if (!guilds.any((g) => g.id == targetGuildId)) {
+        targetGuildId = guilds.first.id;
+        _guildCtrl.text = targetGuildId;
+        await widget.controller.saveSettings(
+          widget.controller.settings.copyWith(guildId: targetGuildId),
+        );
+      }
+      await _loadChannels(token, targetGuildId);
+    } catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _discordStatus = e.toString().replaceFirst('Exception: ', ''),
+      );
+    } finally {
+      if (mounted) setState(() => _loadingDiscord = false);
+    }
+  }
+
+  Future<void> _loadChannels(String token, String guildId) async {
+    final channels = await DiscordBotHelper.fetchGuildChannels(token, guildId);
+    if (!mounted) return;
+    final voices = channels.where((c) => c.isVoice).toList();
+    final cats = channels.where((c) => c.isCategory).toList();
+
+    setState(() {
+      _voiceChannels = voices;
+      _categories = cats;
+      _discordStatus = null;
+    });
+
+    final currentLobby = widget.controller.settings.lobbyVcId.trim();
+    if (voices.isNotEmpty && !voices.any((v) => v.id == currentLobby)) {
+      _lobbyCtrl.text = voices.first.id;
+      await widget.controller.saveSettings(
+        widget.controller.settings.copyWith(lobbyVcId: voices.first.id),
+      );
+    }
+  }
+
   Future<void> _openPortalAndCopyName() async {
     final nextNum = widget.controller.settings.bots.length + 1;
     final suggestedName = 'be-vc-relay-$nextNum';
@@ -49,9 +139,7 @@ class _BotsScreenState extends State<BotsScreen> {
     final uri = Uri.parse(DiscordBotHelper.developerPortalUrl);
     await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('おすすめ名「$suggestedName」をコピーして作成画面を開きました')),
-    );
+    _showMsg('おすすめ名「$suggestedName」をコピーして作成画面を開きました');
   }
 
   Future<void> _verifyAndAddToken() async {
@@ -77,6 +165,7 @@ class _BotsScreenState extends State<BotsScreen> {
       );
       _newTokenCtrl.clear();
       _showMsg('Bot を登録しました: ${info.displayName}');
+      await _refreshGuilds();
     } catch (e) {
       _showMsg(e.toString().replaceFirst('Exception: ', ''));
     } finally {
@@ -111,6 +200,15 @@ class _BotsScreenState extends State<BotsScreen> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final bots = c.settings.bots;
+    final selectedGuild =
+        _guilds.any((g) => g.id == c.settings.guildId) ? c.settings.guildId : null;
+    final selectedLobby = _voiceChannels.any((v) => v.id == c.settings.lobbyVcId)
+        ? c.settings.lobbyVcId
+        : null;
+    final selectedCategory =
+        _categories.any((cat) => cat.id == c.settings.privateCategoryId)
+            ? c.settings.privateCategoryId
+            : '';
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -121,13 +219,20 @@ class _BotsScreenState extends State<BotsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      'Discord サーバー基本設定',
+                      'Discord サーバー・振り分け VC 設定',
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
-                    const Spacer(),
+                    OutlinedButton.icon(
+                      onPressed: _loadingDiscord ? null : _refreshGuilds,
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: Text(_loadingDiscord ? '取得中...' : 'サーバー/VC を再読込'),
+                    ),
                     if (c.isWindows)
                       OutlinedButton.icon(
                         onPressed: () async {
@@ -138,40 +243,139 @@ class _BotsScreenState extends State<BotsScreen> {
                             _categoryCtrl.text = c.settings.privateCategoryId;
                             _serverPathCtrl.text = c.settings.serverNodePath;
                             _showMsg(msg);
+                            await _refreshGuilds();
                           } catch (e) {
                             _showMsg(
                               e.toString().replaceFirst('Exception: ', ''),
                             );
                           }
                         },
-                        icon: const Icon(Icons.file_download),
+                        icon: const Icon(Icons.file_download, size: 18),
                         label: const Text('既存の .env から取り込む'),
                       ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _guildCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'サーバー ID (DISCORD_GUILD_ID)',
-                    border: OutlineInputBorder(),
+                if (_discordStatus != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _discordStatus!,
+                    style: const TextStyle(fontSize: 12, color: Colors.amberAccent),
                   ),
-                ),
+                ],
                 const SizedBox(height: 12),
-                TextField(
-                  controller: _lobbyCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'ロビー VC のチャンネル ID',
-                    border: OutlineInputBorder(),
+                if (_guilds.isNotEmpty) ...[
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedGuild,
+                    decoration: const InputDecoration(
+                      labelText: 'サーバーを選択（Bot 参加済み）',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: _guilds
+                        .map(
+                          (g) => DropdownMenuItem(
+                            value: g.id,
+                            child: Text(g.name),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (val) async {
+                      if (val == null) return;
+                      _guildCtrl.text = val;
+                      await c.saveSettings(c.settings.copyWith(guildId: val));
+                      final tok = _coordinatorToken;
+                      if (tok != null) {
+                        setState(() => _loadingDiscord = true);
+                        try {
+                          await _loadChannels(tok, val);
+                        } finally {
+                          if (mounted) setState(() => _loadingDiscord = false);
+                        }
+                      }
+                    },
                   ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _categoryCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '個別 VC を作るカテゴリ ID（任意）',
-                    border: OutlineInputBorder(),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedLobby,
+                    decoration: const InputDecoration(
+                      labelText: '振り分け VC（みんなに入ってもらう VC）',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: _voiceChannels
+                        .map(
+                          (v) => DropdownMenuItem(
+                            value: v.id,
+                            child: Text('🔊 ${v.name}'),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (val) async {
+                      if (val == null) return;
+                      _lobbyCtrl.text = val;
+                      await c.saveSettings(c.settings.copyWith(lobbyVcId: val));
+                      _showMsg('振り分け VC を保存しました');
+                    },
                   ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedCategory,
+                    decoration: const InputDecoration(
+                      labelText: '個別 VC を作るカテゴリ（任意）',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: '',
+                        child: Text('振り分け VC と同じカテゴリ（自動）'),
+                      ),
+                      ..._categories.map(
+                        (cat) => DropdownMenuItem(
+                          value: cat.id,
+                          child: Text('📁 ${cat.name}'),
+                        ),
+                      ),
+                    ],
+                    onChanged: (val) async {
+                      final safe = val ?? '';
+                      _categoryCtrl.text = safe;
+                      await c.saveSettings(
+                        c.settings.copyWith(privateCategoryId: safe),
+                      );
+                    },
+                  ),
+                ],
+                const SizedBox(height: 8),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text(
+                    'ID を直接入力する（手動設定）',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  children: [
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _guildCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'サーバー ID (DISCORD_GUILD_ID)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _lobbyCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '振り分け VC のチャンネル ID',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _categoryCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '個別 VC を作るカテゴリ ID（任意）',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
                 ),
                 if (c.isWindows) ...[
                   const SizedBox(height: 12),
@@ -231,7 +435,7 @@ class _BotsScreenState extends State<BotsScreen> {
                   '同時接続できる最大人数 = 登録した Bot の数です。\n'
                   '① 下のボタンで作成ページを開く（おすすめ名も自動コピー）\n'
                   '② New Application → Bot → Reset Token でコピー\n'
-                  '③ トークンを検証して追加 → 「サーバーに招待」を押すだけ！',
+                  '③ トークンを検証して追加 → 「招待」でサーバーに参加 → 上の「サーバー/VC を再読込」！',
                   style: TextStyle(fontSize: 13, color: Colors.white70),
                 ),
                 const SizedBox(height: 12),

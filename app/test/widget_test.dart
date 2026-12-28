@@ -25,8 +25,8 @@ void main() {
 
     await tester.tap(find.text('Bot設定'));
     await tester.pumpAndSettle();
-    expect(find.text('Discord サーバー基本設定'), findsOneWidget);
-    await tester.drag(find.byType(ListView), const Offset(0, -400));
+    expect(find.text('Discord サーバー・振り分け VC 設定'), findsOneWidget);
+    await tester.drag(find.byType(ListView), const Offset(0, -500));
     await tester.pumpAndSettle();
     expect(find.text('かんたん Bot 追加ウィザード'), findsOneWidget);
 

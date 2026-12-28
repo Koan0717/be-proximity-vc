@@ -75,7 +75,10 @@ async function main(): Promise<void> {
     authToken: config.apiAuthToken,
     getSnapshot,
     updateConfig: (patch) => mixer.updateConfig(patch),
-    setLink: (discordId, mcName) => linkStore.setLink(discordId, mcName),
+    setLink: async (discordId, mcName) => {
+      await linkStore.setLink(discordId, mcName);
+      void coordinator.onUserLinked(discordId, mcName);
+    },
     deleteLink: (discordId) => linkStore.unlink(discordId),
     spawnDummy: spawnDummyForPlayer,
     clearDummy,
@@ -223,6 +226,7 @@ async function main(): Promise<void> {
       const discordId = parts[1];
       const mcName = parts.slice(2).join(" ");
       await linkStore.setLink(discordId, mcName);
+      void coordinator.onUserLinked(discordId, mcName);
       console.log(`[Link] ${discordId} <-> ${mcName}`);
       return;
     }

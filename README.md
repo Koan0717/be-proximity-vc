@@ -67,13 +67,15 @@ Step 0 が通ったら、複数 Bot・ロビー VC 自動移動・マイクラ�
 1. `server-node/.env` に設定を記入します（`.env.example` 参照）。
    - **2 人で遊ぶ場合**: `COORDINATOR_AS_RELAY=true`（デフォルト）なら、**司令 Bot（`DISCORD_COORDINATOR_TOKEN`）＋追加 Bot 1 体（`DISCORD_RELAY_TOKENS`）の合計 2 体**だけで動きます。
    - **1 人テスト**: `DISCORD_RELAY_TOKENS` を空のまま起動し、ターミナルで `echo on` と打つと自分の声で距離減衰・水中こもりを試せます。
-   - Bot に必要な権限: `チャンネルの管理`（個別 VC の自動作成用）、`メンバーを移動`、`接続`、`発言`。
+   - Bot に必要な権限: `チャンネルの管理`、`チャンネルを見る`、`メッセージを送信`、`埋め込みリンク`、`メッセージ履歴を読む`、`接続`、`発言`、`メンバーを移動`（アプリの「招待」ボタンで自動付与）。
 2. 起動します:
    ```powershell
    cd server-node
    npm start
    ```
-3. マイクラ側から `/wsserver localhost:19131` で接続し、Discord で `/link <マイクラのプレイヤー名>` を実行したあと、ロビー VC に入ると自動で個別 VC へ移動します。
+3. マイクラ側から `/wsserver localhost:19131` で接続し、**振り分け VC** に入ると **マイクラ ID 名の個別 VC** が自動作成されて移動します（未連携なら `未連携-名前` で作成 → 紐づけ完了時に自動リネーム）。
+   - 個別 VC とマイクラの両方から **10 秒以上** いなくなると、個別 VC は自動で削除されます。
+   - 振り分け VC や未連携／マイクラ未接続の個別 VC のテキストチャットには、**「本人紐づけ」** / **「代理紐づけ（管理者）」** ボタン付きの案内パネルが自動表示されます（`/vc-panel` で再設置も可能）。
 4. 管理 API（Flutter アプリ接続用）:
    - `GET http://127.0.0.1:8787/api/health` / `GET /api/status`
    - `PATCH /api/config` / `PUT /api/links/:discordUserId` / `WS /api/events`
