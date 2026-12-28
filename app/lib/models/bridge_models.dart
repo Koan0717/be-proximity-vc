@@ -262,6 +262,7 @@ class RelaySlotStatus {
   const RelaySlotStatus({
     required this.index,
     required this.botId,
+    this.botTag = '',
     required this.channelId,
     required this.channelName,
     required this.assignedUserId,
@@ -270,6 +271,7 @@ class RelaySlotStatus {
 
   final int index;
   final String botId;
+  final String botTag;
   final String channelId;
   final String channelName;
   final String? assignedUserId;
@@ -279,6 +281,7 @@ class RelaySlotStatus {
     return RelaySlotStatus(
       index: (json['index'] as num?)?.toInt() ?? 0,
       botId: json['botId']?.toString() ?? '',
+      botTag: json['botTag']?.toString() ?? '',
       channelId: json['channelId']?.toString() ?? '',
       channelName: json['channelName']?.toString() ?? '',
       assignedUserId: json['assignedUserId']?.toString(),

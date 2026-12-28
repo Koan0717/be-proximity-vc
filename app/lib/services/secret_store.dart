@@ -227,7 +227,6 @@ class SecretStore {
       if (preferred.trim().isNotEmpty) preferred.trim(),
       '${Directory.current.path}\\..\\server-node',
       '${Directory.current.path}\\server-node',
-      r'C:\Users\kakij\OneDrive\ドキュメント\GitHub\be-proximity-vc\server-node',
     ];
 
     // Release exe の場所から親フォルダを遡って server-node を自動検出

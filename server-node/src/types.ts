@@ -75,6 +75,7 @@ export interface VoiceMuteState {
 export interface RelaySlotStatus {
   index: number;
   botId: string;
+  botTag?: string;
   channelId: string;
   channelName: string;
   assignedUserId: string | null;

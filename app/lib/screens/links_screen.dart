@@ -51,7 +51,7 @@ class _LinksScreenState extends State<LinksScreen> {
                   controller: _discordIdCtrl,
                   decoration: const InputDecoration(
                     labelText: 'Discord ユーザー ID（数字）',
-                    hintText: '例: 1419282514610094110',
+                    hintText: '例: 123456789012345678',
                     border: OutlineInputBorder(),
                   ),
                 ),

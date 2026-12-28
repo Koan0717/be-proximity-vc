@@ -69,6 +69,18 @@ async function main(): Promise<void> {
     console.log("[Debug] 防具立て (VC_TEST) を削除しました。");
   };
 
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log("\n終了しています...");
+    muteSync.stop();
+    mixer.stop();
+    await coordinator.stop();
+    await api.stop();
+    await bedrock.stop();
+  };
+
   const api = new ManagementApiServer({
     host: config.apiHost,
     port: config.apiPort,
@@ -82,6 +94,10 @@ async function main(): Promise<void> {
     deleteLink: (discordId) => linkStore.unlink(discordId),
     spawnDummy: spawnDummyForPlayer,
     clearDummy,
+    requestShutdown: async () => {
+      await shutdown();
+      process.exit(0);
+    },
   });
 
   bedrock.on("connected", (info: ConnectedInfo) => {
@@ -144,18 +160,6 @@ async function main(): Promise<void> {
   console.log(
     "操作コマンド: status / link <discordId> <mcName> / dummy spawn [name] / dummy clear / echo on|off / dist <min> <max> / uw <Hz> / cave <0..0.8> / pan <0..1> / quit\n",
   );
-
-  let shuttingDown = false;
-  const shutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log("\n終了しています...");
-    muteSync.stop();
-    mixer.stop();
-    await coordinator.stop();
-    await api.stop();
-    await bedrock.stop();
-  };
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   rl.on("line", async (line) => {

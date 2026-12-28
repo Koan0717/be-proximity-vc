@@ -142,6 +142,16 @@ class ManagementApiClient {
     }
   }
 
+  Future<void> requestShutdown(String baseUrl, String authToken) async {
+    final uri = Uri.parse('${_normalizeBaseUrl(baseUrl)}/api/control/shutdown');
+    final res = await _http
+        .post(uri, headers: _headers(authToken))
+        .timeout(const Duration(seconds: 5));
+    if (res.statusCode != 200) {
+      throw Exception('サーバー停止要求に失敗しました (${res.statusCode})');
+    }
+  }
+
   WebSocketChannel connectEvents(String baseUrl, String authToken) {
     final parsed = Uri.parse(_normalizeBaseUrl(baseUrl));
     final wsScheme = parsed.scheme == 'https' ? 'wss' : 'ws';

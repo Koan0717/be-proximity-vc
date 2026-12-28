@@ -11,17 +11,17 @@ import {
 } from "../discord/link-panel.js";
 
 test("sanitizeVoiceChannelName cleans control chars and enforces length", () => {
-  assert.equal(sanitizeVoiceChannelName("  kakijun071792  "), "kakijun071792");
+  assert.equal(sanitizeVoiceChannelName("  Steve  "), "Steve");
   assert.equal(sanitizeVoiceChannelName("Steve\n\tAlex"), "Steve Alex");
   assert.equal(sanitizeVoiceChannelName("   ", "fallback"), "fallback");
   assert.equal(sanitizeVoiceChannelName("a".repeat(120)).length, 100);
 });
 
 test("extractDiscordUserId accepts raw IDs and mentions", () => {
-  assert.equal(extractDiscordUserId("1419282514610094110"), "1419282514610094110");
-  assert.equal(extractDiscordUserId("<@1419282514610094110>"), "1419282514610094110");
-  assert.equal(extractDiscordUserId("<@!1419282514610094110>"), "1419282514610094110");
-  assert.equal(extractDiscordUserId("koan1717"), null);
+  assert.equal(extractDiscordUserId("123456789012345678"), "123456789012345678");
+  assert.equal(extractDiscordUserId("<@123456789012345678>"), "123456789012345678");
+  assert.equal(extractDiscordUserId("<@!123456789012345678>"), "123456789012345678");
+  assert.equal(extractDiscordUserId("someuser"), null);
   assert.equal(extractDiscordUserId("1234"), null);
 });
 
