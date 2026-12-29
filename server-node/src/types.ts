@@ -100,6 +100,9 @@ export interface MixerStats {
 export interface BridgeSnapshot {
   engine: "node";
   mcConnected: boolean;
+  guildId?: string;
+  lobbyVcId?: string;
+  lobbyVcName?: string;
   players: PlayerState[];
   dummy: DummySpeakerState | null;
   slots: RelaySlotStatus[];

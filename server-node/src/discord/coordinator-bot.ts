@@ -36,6 +36,27 @@ import { RelayBot } from "./relay-bot.js";
 const ABSENT_DELETE_GRACE_MS = 10_000;
 const MAX_RENAME_COUNT = 2;
 
+export interface LobbyVoiceStateLike {
+  id: string;
+  channelId: string | null;
+}
+
+/**
+ * GuildMembers Intent が無くても voiceStates.cache から振り分け VC 在室者を漏れなく抽出する。
+ */
+export function collectLobbyVoiceStates<T extends LobbyVoiceStateLike>(
+  voiceStates: Iterable<T>,
+  lobbyVcId: string,
+): T[] {
+  const result: T[] = [];
+  for (const vs of voiceStates) {
+    if (vs.channelId === lobbyVcId) {
+      result.push(vs);
+    }
+  }
+  return result;
+}
+
 interface PoolSlot {
   index: number;
   bot: RelayBot;
@@ -63,6 +84,7 @@ export class CoordinatorBot {
   private restChain: Promise<void> = Promise.resolve();
   private cleanupTimer: NodeJS.Timeout | null = null;
   private guild: Guild | null = null;
+  private lobbyChannelName = "";
   private privateParentId: string | null = null;
   private stopped = false;
 
@@ -94,6 +116,14 @@ export class CoordinatorBot {
       () => undefined,
     );
     return run;
+  }
+
+  getLobbyInfo(): { guildId: string; lobbyVcId: string; lobbyVcName: string } {
+    return {
+      guildId: this.config.guildId,
+      lobbyVcId: this.config.lobbyVcId,
+      lobbyVcName: this.lobbyChannelName,
+    };
   }
 
   getSlots(): RelaySlotStatus[] {
@@ -153,12 +183,33 @@ export class CoordinatorBot {
       void this.sweepAbsentSlots();
     }, 1000);
 
-    // 起動時点で振り分け VC にすでにいるユーザーを取り込む
-    const lobby = this.guild.channels.cache.get(this.config.lobbyVcId);
-    if (lobby && lobby.isVoiceBased()) {
-      for (const member of lobby.members.values()) {
+    // 起動時点で振り分け VC にすでにいるユーザーを voiceStates.cache から取り込む
+    // （GuildMembers Intent が無くても state.member が null のまま拾えるようにする）
+    const lobbyStates = collectLobbyVoiceStates(
+      this.guild.voiceStates.cache.values(),
+      this.config.lobbyVcId,
+    );
+    if (lobbyStates.length > 0) {
+      console.log(
+        `[Coordinator] 起動時に振り分けVC「${this.lobbyChannelName}」の入室者を取り込みます (${lobbyStates.length}件)`,
+      );
+    }
+    for (const vs of lobbyStates) {
+      try {
+        const member = vs.member ?? (await this.guild.members.fetch(vs.id));
         if (member.user.bot) continue;
-        await this.assignUserToSlot(member.id, member.voice);
+        await this.muteSync.updateMuteState(member.id, {
+          selfMute: Boolean(vs.selfMute),
+          selfDeaf: Boolean(vs.selfDeaf),
+          serverMute: Boolean(vs.serverMute),
+          serverDeaf: Boolean(vs.serverDeaf),
+        });
+        await this.assignUserToSlot(member.id, vs);
+      } catch (err) {
+        console.warn(
+          `[Coordinator] 起動時の入室者取り込み失敗 (user=${vs.id}):`,
+          err instanceof Error ? err.message : err,
+        );
       }
     }
   }
@@ -244,6 +295,7 @@ export class CoordinatorBot {
       );
     }
 
+    this.lobbyChannelName = lobbyChannel.name;
     this.privateParentId =
       this.config.privateCategoryId ?? lobbyChannel.parentId ?? null;
 

@@ -174,10 +174,14 @@ class _BotsScreenState extends State<BotsScreen> {
     }
   }
 
-  Future<void> _loadChannels(String token, String guildId) async {
+  Future<bool> _loadChannels(
+    String token,
+    String guildId, {
+    bool restartIfAutoSelected = false,
+  }) async {
     try {
       final channels = await DiscordBotHelper.fetchGuildChannels(token, guildId);
-      if (!mounted) return;
+      if (!mounted) return false;
       final voices = channels.where((c) => c.isVoice).toList();
       final cats = channels.where((c) => c.isCategory).toList();
 
@@ -190,15 +194,18 @@ class _BotsScreenState extends State<BotsScreen> {
       final currentLobby = widget.controller.settings.lobbyVcId.trim();
       if (voices.isNotEmpty && !voices.any((v) => v.id == currentLobby)) {
         _lobbyCtrl.text = voices.first.id;
-        await widget.controller.saveSettings(
+        return await widget.controller.saveSettings(
           widget.controller.settings.copyWith(lobbyVcId: voices.first.id),
+          restartIfRunning: restartIfAutoSelected,
         );
       }
+      return false;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(
         () => _discordStatus = e.toString().replaceFirst('Exception: ', ''),
       );
+      return false;
     }
   }
 
@@ -367,16 +374,34 @@ class _BotsScreenState extends State<BotsScreen> {
                     }).toList(),
                     onChanged: (val) async {
                       if (val == null) return;
+                      final guildChanged = val != c.settings.guildId.trim();
                       _guildCtrl.text = val;
                       await c.saveSettings(c.settings.copyWith(guildId: val));
                       final tok = _coordinatorToken;
                       if (tok != null &&
                           _botGuildIds[tok]?.contains(val) == true) {
+                        var restarted = false;
                         setState(() => _loadingDiscord = true);
                         try {
-                          await _loadChannels(tok, val);
+                          restarted = await _loadChannels(
+                            tok,
+                            val,
+                            restartIfAutoSelected: true,
+                          );
                         } finally {
                           if (mounted) setState(() => _loadingDiscord = false);
+                        }
+                        if (!restarted &&
+                            guildChanged &&
+                            c.isWindows &&
+                            c.settings.mode == AppMode.local &&
+                            (c.localRunning || c.connected) &&
+                            c.settings.lobbyVcId.trim().isNotEmpty &&
+                            c.settings.bots.isNotEmpty) {
+                          await c.restartLocalServer();
+                          _showMsg('サーバー変更を全 Bot に反映しました');
+                        } else if (restarted) {
+                          _showMsg('サーバー変更を全 Bot に反映しました');
                         }
                       } else {
                         setState(() {
@@ -437,8 +462,15 @@ class _BotsScreenState extends State<BotsScreen> {
                       onChanged: (val) async {
                         if (val == null) return;
                         _lobbyCtrl.text = val;
-                        await c.saveSettings(c.settings.copyWith(lobbyVcId: val));
-                        _showMsg('振り分け VC を保存しました');
+                        final restarted = await c.saveSettings(
+                          c.settings.copyWith(lobbyVcId: val),
+                          restartIfRunning: true,
+                        );
+                        _showMsg(
+                          restarted
+                              ? '振り分け VC を保存して全 Bot に反映しました'
+                              : '振り分け VC を保存しました',
+                        );
                       },
                     ),
                   if (_voiceChannels.isNotEmpty) ...[
@@ -464,9 +496,13 @@ class _BotsScreenState extends State<BotsScreen> {
                       onChanged: (val) async {
                         final safe = val ?? '';
                         _categoryCtrl.text = safe;
-                        await c.saveSettings(
+                        final restarted = await c.saveSettings(
                           c.settings.copyWith(privateCategoryId: safe),
+                          restartIfRunning: true,
                         );
+                        if (restarted) {
+                          _showMsg('カテゴリ設定を全 Bot に反映しました');
+                        }
                       },
                     ),
                   ],
@@ -530,15 +566,20 @@ class _BotsScreenState extends State<BotsScreen> {
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   onPressed: () async {
-                    await c.saveSettings(
+                    final restarted = await c.saveSettings(
                       c.settings.copyWith(
                         guildId: _guildCtrl.text.trim(),
                         lobbyVcId: _lobbyCtrl.text.trim(),
                         privateCategoryId: _categoryCtrl.text.trim(),
                         serverNodePath: _serverPathCtrl.text.trim(),
                       ),
+                      restartIfRunning: true,
                     );
-                    _showMsg('設定を保存しました');
+                    _showMsg(
+                      restarted
+                          ? '設定を保存して全 Bot に反映しました'
+                          : '設定を保存しました',
+                    );
                   },
                   icon: const Icon(Icons.save),
                   label: const Text('基本設定を保存'),
