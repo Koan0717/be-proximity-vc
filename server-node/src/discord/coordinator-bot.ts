@@ -80,6 +80,8 @@ export class CoordinatorBot {
   private readonly relayBots: RelayBot[] = [];
   private readonly slots: PoolSlot[] = [];
   private readonly userToSlot = new Map<string, PoolSlot>();
+  private readonly lobbyRetryBlockedUntil = new Map<string, number>();
+  private readonly admittingUsers = new Set<string>();
 
   private restChain: Promise<void> = Promise.resolve();
   private cleanupTimer: NodeJS.Timeout | null = null;
@@ -139,11 +141,24 @@ export class CoordinatorBot {
   }
 
   async start(): Promise<void> {
+    this.client.on("error", (err) => {
+      console.error("[Coordinator] Discord Client エラー:", err.message);
+    });
     this.client.on("interactionCreate", (interaction) => {
-      void this.handleInteraction(interaction);
+      void this.handleInteraction(interaction).catch((err) => {
+        console.error(
+          "[Coordinator] interaction 処理エラー:",
+          err instanceof Error ? err.message : err,
+        );
+      });
     });
     this.client.on("voiceStateUpdate", (oldState, newState) => {
-      void this.handleVoiceStateUpdate(oldState, newState);
+      void this.handleVoiceStateUpdate(oldState, newState).catch((err) => {
+        console.error(
+          "[Coordinator] voiceStateUpdate 処理エラー:",
+          err instanceof Error ? err.message : err,
+        );
+      });
     });
 
     await this.client.login(this.config.coordinatorToken);
@@ -180,38 +195,16 @@ export class CoordinatorBot {
     await this.enqueueRest(() => this.ensureLobbyPanel());
 
     this.cleanupTimer = setInterval(() => {
-      void this.sweepAbsentSlots();
+      void this.sweepAbsentSlots().catch((err) => {
+        console.error(
+          "[Coordinator] sweep 処理エラー:",
+          err instanceof Error ? err.message : err,
+        );
+      });
     }, 1000);
 
     // 起動時点で振り分け VC にすでにいるユーザーを voiceStates.cache から取り込む
-    // （GuildMembers Intent が無くても state.member が null のまま拾えるようにする）
-    const lobbyStates = collectLobbyVoiceStates(
-      this.guild.voiceStates.cache.values(),
-      this.config.lobbyVcId,
-    );
-    if (lobbyStates.length > 0) {
-      console.log(
-        `[Coordinator] 起動時に振り分けVC「${this.lobbyChannelName}」の入室者を取り込みます (${lobbyStates.length}件)`,
-      );
-    }
-    for (const vs of lobbyStates) {
-      try {
-        const member = vs.member ?? (await this.guild.members.fetch(vs.id));
-        if (member.user.bot) continue;
-        await this.muteSync.updateMuteState(member.id, {
-          selfMute: Boolean(vs.selfMute),
-          selfDeaf: Boolean(vs.selfDeaf),
-          serverMute: Boolean(vs.serverMute),
-          serverDeaf: Boolean(vs.serverDeaf),
-        });
-        await this.assignUserToSlot(member.id, vs);
-      } catch (err) {
-        console.warn(
-          `[Coordinator] 起動時の入室者取り込み失敗 (user=${vs.id}):`,
-          err instanceof Error ? err.message : err,
-        );
-      }
-    }
+    await this.admitLobbyMembers("startup");
   }
 
   async stop(): Promise<void> {
@@ -616,9 +609,20 @@ export class CoordinatorBot {
     const oldChannelId = oldState.channelId;
     if (newChannelId === oldChannelId) return;
 
+    console.log(
+      `[Coordinator] VC移動検出: ${oldChannelId ?? "なし"} -> ${newChannelId ?? "退出"} (振り分けVC=${this.config.lobbyVcId})`,
+    );
+
     // 1. 振り分け VC に入ったら個別 VC を作成（または既存を再利用）して自動移動
     if (newChannelId === this.config.lobbyVcId) {
-      await this.assignUserToSlot(userId, newState);
+      if (this.admittingUsers.has(userId)) return;
+      this.lobbyRetryBlockedUntil.delete(userId);
+      this.admittingUsers.add(userId);
+      try {
+        await this.assignUserToSlot(userId, newState);
+      } finally {
+        this.admittingUsers.delete(userId);
+      }
       return;
     }
 
@@ -776,15 +780,87 @@ export class CoordinatorBot {
         },
       );
 
+      this.lobbyRetryBlockedUntil.delete(userId);
       console.log(
         `[Coordinator] 割当完了: user=${userId} -> ${slot.channelName} (bot=${slot.bot.botId})`,
       );
     } catch (err) {
+      this.lobbyRetryBlockedUntil.set(userId, Date.now() + 15_000);
       console.error(
         `[Coordinator] 個別VC割当エラー (user=${userId}):`,
         err instanceof Error ? err.message : err,
       );
       await this.releaseAndCleanupSlot(userId);
+    }
+  }
+
+  private async admitLobbyMembers(source: "startup" | "sweep"): Promise<void> {
+    if (!this.guild || this.stopped) return;
+
+    if (source === "startup") {
+      const cacheCount = this.guild.voiceStates.cache.size;
+      console.log(
+        `[Coordinator] 振り分けVC監視開始: 「${this.lobbyChannelName}」 (id=${this.config.lobbyVcId}, voiceStates=${cacheCount})`,
+      );
+      if (cacheCount > 0) {
+        const otherChannels = new Set<string>();
+        for (const vs of this.guild.voiceStates.cache.values()) {
+          if (vs.channelId && vs.channelId !== this.config.lobbyVcId) {
+            const ch = this.guild.channels.cache.get(vs.channelId);
+            otherChannels.add(`${ch?.name ?? "不明"}(${vs.channelId})`);
+          }
+        }
+        if (otherChannels.size > 0) {
+          console.log(
+            `[Coordinator] 他のVCに在室中のユーザーあり: ${Array.from(otherChannels).join(", ")}`,
+          );
+        }
+      }
+    }
+
+    const hasFreeSlot = this.slots.some((s) => s.assignedUserId === null);
+    if (!hasFreeSlot) return;
+
+    const lobbyStates = collectLobbyVoiceStates(
+      this.guild.voiceStates.cache.values(),
+      this.config.lobbyVcId,
+    );
+    const now = Date.now();
+    const candidates = lobbyStates.filter((vs) => {
+      if (this.userToSlot.has(vs.id)) return false;
+      if (this.admittingUsers.has(vs.id)) return false;
+      const blockedUntil = this.lobbyRetryBlockedUntil.get(vs.id) ?? 0;
+      return now >= blockedUntil;
+    });
+    if (candidates.length === 0) return;
+
+    console.log(
+      `[Coordinator] 振り分けVC「${this.lobbyChannelName}」の入室者を取り込みます (${source}, ${candidates.length}件)`,
+    );
+
+    for (const vs of candidates) {
+      if (this.stopped) return;
+      if (!this.slots.some((s) => s.assignedUserId === null)) return;
+      this.admittingUsers.add(vs.id);
+      try {
+        const member = vs.member ?? (await this.guild.members.fetch(vs.id));
+        if (member.user.bot) continue;
+        await this.muteSync.updateMuteState(member.id, {
+          selfMute: Boolean(vs.selfMute),
+          selfDeaf: Boolean(vs.selfDeaf),
+          serverMute: Boolean(vs.serverMute),
+          serverDeaf: Boolean(vs.serverDeaf),
+        });
+        await this.assignUserToSlot(member.id, vs);
+      } catch (err) {
+        this.lobbyRetryBlockedUntil.set(vs.id, Date.now() + 15_000);
+        console.warn(
+          `[Coordinator] 入室者取り込み失敗 (user=${vs.id}):`,
+          err instanceof Error ? err.message : err,
+        );
+      } finally {
+        this.admittingUsers.delete(vs.id);
+      }
     }
   }
 
@@ -818,6 +894,10 @@ export class CoordinatorBot {
 
     for (const userId of toDelete) {
       await this.releaseAndCleanupSlot(userId);
+    }
+
+    if (this.slots.some((s) => s.assignedUserId === null)) {
+      await this.admitLobbyMembers("sweep");
     }
   }
 

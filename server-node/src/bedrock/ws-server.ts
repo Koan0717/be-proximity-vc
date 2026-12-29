@@ -394,13 +394,15 @@ export class BedrockWsBridge extends EventEmitter {
       const statusCode = typeof body.statusCode === "number" ? body.statusCode : 0;
       const isExpectedEmptySelector =
         pending.commandLine.startsWith("testfor ") ||
+        pending.commandLine.startsWith("tag @a remove ") ||
         pending.commandLine.startsWith("tag @e[type=armor_stand") ||
         pending.commandLine.startsWith("kill @e[type=armor_stand") ||
         pending.commandLine.startsWith("querytarget @a[tag=") ||
         pending.commandLine.startsWith("querytarget @e[type=armor_stand") ||
         pending.commandLine.startsWith("scoreboard players list ") ||
         (pending.commandLine.startsWith("execute ") &&
-          pending.commandLine.includes(" if block "));
+          (pending.commandLine.includes(" if block ") ||
+            pending.commandLine.includes(" unless block ")));
       if (statusCode !== 0 && !isExpectedEmptySelector) {
         const msg =
           typeof body.statusMessage === "string" ? body.statusMessage : "";
