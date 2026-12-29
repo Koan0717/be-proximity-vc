@@ -392,7 +392,9 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           subtitle: Text(
                             s.assignedUserId == null
-                                ? '待機中（振り分け VC に入るとマイクラID名で作成）'
+                                ? (snap.lobbyVcName.isNotEmpty
+                                    ? '待機中（振り分け VC「${snap.lobbyVcName}」に入るとマイクラID名で作成）'
+                                    : '待機中（振り分け VC に入るとマイクラID名で作成）')
                                 : '使用中: user=${s.assignedUserId}',
                           ),
                         )),

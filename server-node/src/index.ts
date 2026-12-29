@@ -51,6 +51,7 @@ async function main(): Promise<void> {
   const getSnapshot = (): BridgeSnapshot => ({
     engine: "node",
     mcConnected: bedrock.isConnected,
+    ...coordinator.getLobbyInfo(),
     players: bedrock.latestPlayers,
     dummy: bedrock.latestDummy,
     slots: coordinator.getSlots(),

@@ -338,6 +338,9 @@ class BridgeSnapshot {
   const BridgeSnapshot({
     required this.engine,
     required this.mcConnected,
+    this.guildId = '',
+    this.lobbyVcId = '',
+    this.lobbyVcName = '',
     required this.players,
     this.dummy,
     required this.slots,
@@ -350,6 +353,9 @@ class BridgeSnapshot {
 
   final String engine;
   final bool mcConnected;
+  final String guildId;
+  final String lobbyVcId;
+  final String lobbyVcName;
   final List<PlayerState> players;
   final DummySpeakerState? dummy;
   final List<RelaySlotStatus> slots;
@@ -381,6 +387,9 @@ class BridgeSnapshot {
     return BridgeSnapshot(
       engine: json['engine']?.toString() ?? 'node',
       mcConnected: json['mcConnected'] == true,
+      guildId: json['guildId']?.toString() ?? '',
+      lobbyVcId: json['lobbyVcId']?.toString() ?? '',
+      lobbyVcName: json['lobbyVcName']?.toString() ?? '',
       players: playersRaw
           .whereType<Map<String, dynamic>>()
           .map(PlayerState.fromJson)

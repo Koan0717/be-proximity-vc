@@ -89,12 +89,12 @@ class AppController extends ChangeNotifier {
       if (alive) {
         try {
           final snap = await _api.fetchStatus(localApiBaseUrl, '');
-          if (_settings.bots.isEmpty || snap.slots.length == _settings.bots.length) {
+          if (_runningServerMatchesSettings(snap)) {
             _appendLog('[App] すでに起動中のローカルサーバーへ接続しました');
             await _attachToApi(localApiBaseUrl, '');
           } else {
             _appendLog(
-              '[App] Bot数の変化を検出 (${snap.slots.length} -> ${_settings.bots.length}体)。全 Bot で再起動します',
+              '[App] Bot構成またはサーバー/振り分けVC設定の変更を検出しました。全 Bot で再起動します',
             );
             await startLocalServer(forceRestart: true);
           }
@@ -123,10 +123,51 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> saveSettings(AppSettings next) async {
+  bool _runningServerMatchesSettings(BridgeSnapshot snap) {
+    if (_settings.bots.isNotEmpty && snap.slots.length != _settings.bots.length) {
+      return false;
+    }
+    final desiredGuild = _settings.guildId.trim();
+    if (desiredGuild.isNotEmpty &&
+        snap.guildId.isNotEmpty &&
+        snap.guildId != desiredGuild) {
+      return false;
+    }
+    final desiredLobby = _settings.lobbyVcId.trim();
+    if (desiredLobby.isNotEmpty &&
+        snap.lobbyVcId.isNotEmpty &&
+        snap.lobbyVcId != desiredLobby) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<bool> saveSettings(
+    AppSettings next, {
+    bool restartIfRunning = false,
+  }) async {
+    final prev = _settings;
+    final serverConfigChanged = prev.guildId.trim() != next.guildId.trim() ||
+        prev.lobbyVcId.trim() != next.lobbyVcId.trim() ||
+        prev.privateCategoryId.trim() != next.privateCategoryId.trim() ||
+        prev.serverNodePath.trim() != next.serverNodePath.trim();
+
     _settings = next;
     await _store.save(_settings);
     notifyListeners();
+
+    if (restartIfRunning &&
+        serverConfigChanged &&
+        isWindows &&
+        _settings.mode == AppMode.local &&
+        (_localRunning || _connected) &&
+        _settings.guildId.trim().isNotEmpty &&
+        _settings.lobbyVcId.trim().isNotEmpty &&
+        _settings.bots.isNotEmpty) {
+      await restartLocalServer();
+      return true;
+    }
+    return false;
   }
 
   Future<void> restartLocalServer() => startLocalServer(forceRestart: true);
@@ -145,10 +186,10 @@ class AppController extends ChangeNotifier {
       // 既に起動中のサーバーがある場合、Bot数が一致していて強制再起動でなければそのまま接続
       if (await _api.checkHealth(localApiBaseUrl)) {
         var shouldRestart = forceRestart;
-        if (!shouldRestart && _settings.bots.isNotEmpty) {
+        if (!shouldRestart) {
           try {
             final snap = await _api.fetchStatus(localApiBaseUrl, '');
-            if (snap.slots.length != _settings.bots.length) {
+            if (!_runningServerMatchesSettings(snap)) {
               shouldRestart = true;
             }
           } catch (_) {
@@ -361,7 +402,11 @@ class AppController extends ChangeNotifier {
         _snapshot = BridgeSnapshot(
           engine: _snapshot!.engine,
           mcConnected: _snapshot!.mcConnected,
+          guildId: _snapshot!.guildId,
+          lobbyVcId: _snapshot!.lobbyVcId,
+          lobbyVcName: _snapshot!.lobbyVcName,
           players: _snapshot!.players,
+          dummy: _snapshot!.dummy,
           slots: _snapshot!.slots,
           links: _snapshot!.links,
           muteStates: _snapshot!.muteStates,
