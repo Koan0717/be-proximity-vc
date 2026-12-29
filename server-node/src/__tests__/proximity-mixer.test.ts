@@ -310,3 +310,53 @@ test("ProximityMixer muffles high frequencies through walls when wallMuffleEnabl
   const muffledRms = runWall(true);
   assert.ok(muffledRms < clearRms * 0.25, `expected wallMuffle (${muffledRms}) << unmuffled (${clearRms})`);
 });
+
+test("ProximityMixer applies softer attenuation and light low-pass for diffraction (soft) pairs", () => {
+  const links = new Map([
+    ["u1", "Alice"],
+    ["u2", "Bob"],
+  ]);
+  const mutes = new Map<string, VoiceMuteState>();
+  const players = [makePlayer("Alice", 0), makePlayer("Bob", 2)];
+  const soft = new Set([makePairKey("uid-Alice", "uid-Bob")]);
+  const hard = new Set([makePairKey("uid-Alice", "uid-Bob")]);
+
+  const run = (
+    occludedPairs: ReadonlySet<string> | undefined,
+    softPairs: ReadonlySet<string> | undefined,
+    freqHz: number,
+  ): number => {
+    const mixer = new ProximityMixer(
+      () => ({
+        players,
+        links,
+        muteStates: mutes,
+        occludedPairs,
+        softOccludedPairs: softPairs,
+      }),
+      {
+        gainSmoothMs: 1,
+        filterSmoothMs: 1,
+        wallOcclusionEnabled: true,
+        wallOcclusionGain: 0.2,
+        wallMuffleEnabled: true,
+        wallMuffleCutoffHz: 500,
+      },
+    );
+    const sink = createFakeSink();
+    mixer.registerListener("u2", sink);
+    for (let i = 0; i < 20; i++) {
+      mixer.pushSpeakerFrame("u1", makeSine(freqHz));
+      mixer.mixSingleTick(players, links, mutes, null, occludedPairs, softPairs);
+    }
+    return pcmRms(sink.encoded.at(-1)!);
+  };
+
+  const clearLow = run(undefined, undefined, 400);
+  const softLow = run(undefined, soft, 400);
+  const hardLow = run(hard, undefined, 400);
+  assert.ok(softLow < clearLow && softLow > hardLow, `expected clear (${clearLow}) > soft (${softLow}) > hard (${hardLow})`);
+
+  const softHigh = run(undefined, soft, 4000);
+  assert.ok(softHigh < softLow * 0.6, `expected soft 4kHz (${softHigh}) < 0.6 * soft 400Hz (${softLow})`);
+});

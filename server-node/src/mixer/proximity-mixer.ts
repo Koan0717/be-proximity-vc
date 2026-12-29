@@ -26,6 +26,8 @@ const DELAY_RING_CAPACITY = 60; // 最大 1200ms の防具立てデバッグ遅�
 const SILENCE_CUTOFF_GAIN = 0.001;
 const SILENCE_FRAMES_ON_END = 5;
 const MAX_REVERB_TAIL_FRAMES = 60; // 1.2s 自然減衰
+const SOFT_OCCLUSION_GAIN = 0.6; // 回り込みあり（柱・衝立・角越し）の音量係数
+const SOFT_OCCLUSION_CUTOFF_HZ = 1300; // 回り込みあり時の軽めのこもり音
 
 export interface ListenerSink {
   sendOpusPacket(opus: Buffer): void;
@@ -117,6 +119,7 @@ export class ProximityMixer {
     muteStates: ReadonlyMap<string, VoiceMuteState>;
     dummy?: DummySpeakerState | null;
     occludedPairs?: ReadonlySet<string>;
+    softOccludedPairs?: ReadonlySet<string>;
   };
 
   constructor(
@@ -126,6 +129,7 @@ export class ProximityMixer {
       muteStates: ReadonlyMap<string, VoiceMuteState>;
       dummy?: DummySpeakerState | null;
       occludedPairs?: ReadonlySet<string>;
+      softOccludedPairs?: ReadonlySet<string>;
     },
     initialConfig: Partial<RuntimeConfig> = {},
   ) {
@@ -266,8 +270,16 @@ export class ProximityMixer {
     this.nextTickNs = process.hrtime.bigint() + frameNs;
     const loop = () => {
       if (!this.running) return;
-      const { players, links, muteStates, dummy, occludedPairs } = this.getStateFn();
-      this.mixSingleTick(players, links, muteStates, dummy ?? null, occludedPairs);
+      const { players, links, muteStates, dummy, occludedPairs, softOccludedPairs } =
+        this.getStateFn();
+      this.mixSingleTick(
+        players,
+        links,
+        muteStates,
+        dummy ?? null,
+        occludedPairs,
+        softOccludedPairs,
+      );
 
       this.nextTickNs += frameNs;
       const now = process.hrtime.bigint();
@@ -295,6 +307,7 @@ export class ProximityMixer {
     muteStates: ReadonlyMap<string, VoiceMuteState>,
     dummy: DummySpeakerState | null = null,
     occludedPairs?: ReadonlySet<string>,
+    softOccludedPairs?: ReadonlySet<string>,
   ): void {
     this.tickCount++;
     const playerByLowerName = new Map<string, PlayerState>();
@@ -391,7 +404,7 @@ export class ProximityMixer {
             let targetGain = 0;
             let panL = 1;
             let panR = 1;
-            let dummyOccluded = false;
+            let dummyOcclusion: "clear" | "soft" | "hard" = "clear";
 
             if (dummy.dimension === listenerPlayer.dimension) {
               const dist = distance3D(listenerPlayer.position, dummy.position);
@@ -400,12 +413,15 @@ export class ProximityMixer {
                 this.config.minDistance,
                 this.config.maxDistance,
               );
-              if (
-                this.config.wallOcclusionEnabled &&
-                occludedPairs?.has(makePairKey(listenerPlayer.uniqueId, dummy.uniqueId))
-              ) {
-                dummyOccluded = true;
-                targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
+              if (this.config.wallOcclusionEnabled) {
+                const key = makePairKey(listenerPlayer.uniqueId, dummy.uniqueId);
+                if (occludedPairs?.has(key)) {
+                  dummyOcclusion = "hard";
+                  targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
+                } else if (softOccludedPairs?.has(key)) {
+                  dummyOcclusion = "soft";
+                  targetGain *= SOFT_OCCLUSION_GAIN;
+                }
               }
               const pan = computeStereoPan(
                 listenerPlayer.position,
@@ -431,16 +447,24 @@ export class ProximityMixer {
               listenerHasAudio = true;
               if (dummy.inCave) anyAudibleSpeakerInCave = true;
               let src = speaker.processedDummyFrame;
-              if (this.config.wallMuffleEnabled || listener.wallFilters.has(dummyKey)) {
+              const wantDummyMuffle =
+                (dummyOcclusion === "hard" && this.config.wallMuffleEnabled) ||
+                dummyOcclusion === "soft";
+              if (wantDummyMuffle || listener.wallFilters.has(dummyKey)) {
                 let wf = listener.wallFilters.get(dummyKey);
                 if (!wf) {
                   wf = makeWallFilter(this.config);
                   listener.wallFilters.set(dummyKey, wf);
                 }
-                const wantMuffle = this.config.wallMuffleEnabled && dummyOccluded;
-                if (wantMuffle || wf.isActive || wf.currentCutoffHz < 17500) {
+                wf.updateParams({
+                  wetCutoffHz:
+                    dummyOcclusion === "soft"
+                      ? SOFT_OCCLUSION_CUTOFF_HZ
+                      : this.config.wallMuffleCutoffHz,
+                });
+                if (wantDummyMuffle || wf.isActive || wf.currentCutoffHz < 17500) {
                   listener.wallScratch.set(src);
-                  wf.processBlockInPlace(listener.wallScratch, wantMuffle, FRAME_MS);
+                  wf.processBlockInPlace(listener.wallScratch, wantDummyMuffle, FRAME_MS);
                   src = listener.wallScratch;
                 }
               }
@@ -461,7 +485,7 @@ export class ProximityMixer {
         let panL = 1;
         let panR = 1;
         let speakerInCave = false;
-        let speakerOccluded = false;
+        let speakerOcclusion: "clear" | "soft" | "hard" = "clear";
 
         if (isSelf && this.config.selfEchoDebug) {
           targetGain = 1.0;
@@ -475,14 +499,15 @@ export class ProximityMixer {
               this.config.minDistance,
               this.config.maxDistance,
             );
-            if (
-              this.config.wallOcclusionEnabled &&
-              occludedPairs?.has(
-                makePairKey(listenerPlayer.uniqueId, speakerPlayer.uniqueId),
-              )
-            ) {
-              speakerOccluded = true;
-              targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
+            if (this.config.wallOcclusionEnabled) {
+              const key = makePairKey(listenerPlayer.uniqueId, speakerPlayer.uniqueId);
+              if (occludedPairs?.has(key)) {
+                speakerOcclusion = "hard";
+                targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
+              } else if (softOccludedPairs?.has(key)) {
+                speakerOcclusion = "soft";
+                targetGain *= SOFT_OCCLUSION_GAIN;
+              }
             }
             const pan = computeStereoPan(
               listenerPlayer.position,
@@ -511,16 +536,24 @@ export class ProximityMixer {
         listenerHasAudio = true;
         if (speakerInCave) anyAudibleSpeakerInCave = true;
         let src = speaker.processedFrame;
-        if (this.config.wallMuffleEnabled || listener.wallFilters.has(speaker.userId)) {
+        const wantSpeakerMuffle =
+          (speakerOcclusion === "hard" && this.config.wallMuffleEnabled) ||
+          speakerOcclusion === "soft";
+        if (wantSpeakerMuffle || listener.wallFilters.has(speaker.userId)) {
           let wf = listener.wallFilters.get(speaker.userId);
           if (!wf) {
             wf = makeWallFilter(this.config);
             listener.wallFilters.set(speaker.userId, wf);
           }
-          const wantMuffle = this.config.wallMuffleEnabled && speakerOccluded;
-          if (wantMuffle || wf.isActive || wf.currentCutoffHz < 17500) {
+          wf.updateParams({
+            wetCutoffHz:
+              speakerOcclusion === "soft"
+                ? SOFT_OCCLUSION_CUTOFF_HZ
+                : this.config.wallMuffleCutoffHz,
+          });
+          if (wantSpeakerMuffle || wf.isActive || wf.currentCutoffHz < 17500) {
             listener.wallScratch.set(src);
-            wf.processBlockInPlace(listener.wallScratch, wantMuffle, FRAME_MS);
+            wf.processBlockInPlace(listener.wallScratch, wantSpeakerMuffle, FRAME_MS);
             src = listener.wallScratch;
           }
         }
