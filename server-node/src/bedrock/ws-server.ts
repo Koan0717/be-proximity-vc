@@ -63,6 +63,7 @@ export class BedrockWsBridge extends EventEmitter {
   private underwaterUniqueIds = new Set<string>();
   private caveUniqueIds = new Set<string>();
   private occludedPairs = new Set<string>();
+  private softOccludedPairs = new Set<string>();
   private players: PlayerState[] = [];
   private dummy: DummySpeakerState | null = null;
 
@@ -119,6 +120,10 @@ export class BedrockWsBridge extends EventEmitter {
 
   get latestOccludedPairs(): ReadonlySet<string> {
     return this.occludedPairs;
+  }
+
+  get latestSoftOccludedPairs(): ReadonlySet<string> {
+    return this.softOccludedPairs;
   }
 
   async start(): Promise<void> {
@@ -295,6 +300,7 @@ export class BedrockWsBridge extends EventEmitter {
     this.underwaterUniqueIds.clear();
     this.caveUniqueIds.clear();
     this.occludedPairs.clear();
+    this.softOccludedPairs.clear();
     this.players = [];
     this.dummy = null;
 
@@ -541,7 +547,10 @@ export class BedrockWsBridge extends EventEmitter {
     }
   }
 
-  private async pollWallOcclusionFromBehaviorPack(): Promise<Set<string> | null> {
+  private async pollWallOcclusionFromBehaviorPack(): Promise<{
+    hard: Set<string>;
+    soft: Set<string>;
+  } | null> {
     const bpPlayersBody = await this.sendCommand("querytarget @a[tag=pvc_bp_active]");
     const bpPlayers = parseQueryTargetDetails(bpPlayersBody.details);
     if (bpPlayers.length === 0) return null;
@@ -564,12 +573,19 @@ export class BedrockWsBridge extends EventEmitter {
       if (slotToUid.size >= bpPlayers.length + (this.dummy ? 1 : 0)) break;
     }
 
-    const nextOccluded = new Set<string>();
+    const hard = new Set<string>();
+    const soft = new Set<string>();
     for (const [slot, uidA] of slotToUid.entries()) {
       const blkPlayers = await this.sendCommand(`querytarget @a[tag=pvc_blk_${slot}]`);
       for (const e of parseQueryTargetDetails(blkPlayers.details)) {
         if (e.uniqueId !== uidA) {
-          nextOccluded.add(makePairKey(uidA, e.uniqueId));
+          hard.add(makePairKey(uidA, e.uniqueId));
+        }
+      }
+      const softPlayers = await this.sendCommand(`querytarget @a[tag=pvc_soft_${slot}]`);
+      for (const e of parseQueryTargetDetails(softPlayers.details)) {
+        if (e.uniqueId !== uidA) {
+          soft.add(makePairKey(uidA, e.uniqueId));
         }
       }
       if (this.dummy) {
@@ -578,29 +594,40 @@ export class BedrockWsBridge extends EventEmitter {
         );
         for (const e of parseQueryTargetDetails(blkDummy.details)) {
           if (e.uniqueId !== uidA) {
-            nextOccluded.add(makePairKey(uidA, e.uniqueId));
+            hard.add(makePairKey(uidA, e.uniqueId));
+          }
+        }
+        const softDummy = await this.sendCommand(
+          `querytarget @e[type=armor_stand,tag=be_pvc_dummy,tag=pvc_soft_${slot}]`,
+        );
+        for (const e of parseQueryTargetDetails(softDummy.details)) {
+          if (e.uniqueId !== uidA) {
+            soft.add(makePairKey(uidA, e.uniqueId));
           }
         }
       }
     }
-    return nextOccluded;
+    return { hard, soft };
   }
 
   private async pollWallOcclusion(): Promise<void> {
     if (!this.isConnected || this.wallOcclusionBusy) return;
     if (!this.isWallOcclusionEnabled()) {
       this.occludedPairs.clear();
+      this.softOccludedPairs.clear();
       return;
     }
 
     this.wallOcclusionBusy = true;
     try {
-      // Behavior Pack (Script API JS) が有効ならその高精度判定を優先使用
+      // Behavior Pack (Script API JS) が有効ならその高精度判定（回り込み含む3段階）を優先使用
       const bpOccluded = await this.pollWallOcclusionFromBehaviorPack();
       if (bpOccluded !== null) {
-        this.occludedPairs = bpOccluded;
+        this.occludedPairs = bpOccluded.hard;
+        this.softOccludedPairs = bpOccluded.soft;
         return;
       }
+      this.softOccludedPairs.clear();
 
       const targets: Array<{
         uniqueId: string;

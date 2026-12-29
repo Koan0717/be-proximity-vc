@@ -4,9 +4,12 @@ const ACTIVE_TAG = "pvc_bp_active";
 const DUMMY_TAG = "be_pvc_dummy";
 const SLOT_PREFIX = "pvc_slot_";
 const BLOCKED_PREFIX = "pvc_blk_";
+const SOFT_PREFIX = "pvc_soft_";
 
 const CHECK_INTERVAL_TICKS = 5; // 約 250ms 周期
 const MAX_OCCLUSION_DISTANCE = 28; // server-node のデフォルト maxDistance (24m) より少し広め
+const DIFFRACTION_SIDE_OFFSET = 1.8; // 柱・低い壁・角を回り込む横/上オフセット
+const DIFFRACTION_DOWN_OFFSET = 1.2; // 床側の隙間を見るオフセット
 
 const EXACT_PASSABLE_IDS = new Set([
   "air",
@@ -144,10 +147,23 @@ function isPassableBlock(block) {
   return false;
 }
 
+function isBlockPassableAt(dimension, x, y, z) {
+  try {
+    const block = dimension.getBlock({
+      x: Math.floor(x),
+      y: Math.floor(y),
+      z: Math.floor(z),
+    });
+    return isPassableBlock(block);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * 2点間の線分上に遮蔽ブロック（非透過ブロック）があるかを判定する。
  */
-function isLineBlocked(dimension, a, b) {
+function isSegmentBlocked(dimension, a, b, skipStart = true, skipEnd = true) {
   const startX = Math.floor(a.x);
   const startY = Math.floor(a.y);
   const startZ = Math.floor(a.z);
@@ -159,12 +175,11 @@ function isLineBlocked(dimension, a, b) {
   const dy = b.y - a.y;
   const dz = b.z - a.z;
   const dist = Math.hypot(dx, dy, dz);
-  const steps = Math.ceil(dist * 2);
-  if (steps <= 1) return false;
+  const steps = Math.max(1, Math.ceil(dist * 2));
 
   const visited = new Set();
-  visited.add(`${startX},${startY},${startZ}`);
-  visited.add(`${endX},${endY},${endZ}`);
+  if (skipStart) visited.add(`${startX},${startY},${startZ}`);
+  if (skipEnd) visited.add(`${endX},${endY},${endZ}`);
 
   for (let i = 1; i < steps; i++) {
     const t = i / steps;
@@ -175,22 +190,75 @@ function isLineBlocked(dimension, a, b) {
     if (visited.has(key)) continue;
     visited.add(key);
 
-    try {
-      const block = dimension.getBlock({ x: bx, y: by, z: bz });
-      if (!isPassableBlock(block)) {
-        return true;
-      }
-    } catch {
-      // 未ロードチャンク等は安全側で透過扱い
+    if (!isBlockPassableAt(dimension, bx, by, bz)) {
+      return true;
     }
   }
 
   return false;
 }
 
+/**
+ * 遮蔽度を3段階で判定する:
+ * - "clear": 2人の目線の直線がそのまま通る
+ * - "soft" : 直線は遮られるが、上下左右の迂回ルートが空いている（柱・衝立・壁の角など）
+ * - "hard" : 直線も迂回ルートも塞がっている（大きな壁・密閉された部屋）
+ */
+function classifyOcclusion(dimension, a, b) {
+  if (!isSegmentBlocked(dimension, a, b, true, true)) {
+    return "clear";
+  }
+
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const horiz = Math.hypot(dx, dz);
+  const rx = horiz > 1e-4 ? -dz / horiz : 1;
+  const rz = horiz > 1e-4 ? dx / horiz : 0;
+
+  const mid = {
+    x: (a.x + b.x) * 0.5,
+    y: (a.y + b.y) * 0.5,
+    z: (a.z + b.z) * 0.5,
+  };
+
+  const detours = [
+    // 天井側（低い壁の上を越える）
+    { x: mid.x, y: mid.y + DIFFRACTION_SIDE_OFFSET, z: mid.z },
+    // 床側（下が開いている壁）
+    { x: mid.x, y: mid.y - DIFFRACTION_DOWN_OFFSET, z: mid.z },
+    // 左右（柱・衝立・角を回り込む）
+    {
+      x: mid.x + rx * DIFFRACTION_SIDE_OFFSET,
+      y: mid.y,
+      z: mid.z + rz * DIFFRACTION_SIDE_OFFSET,
+    },
+    {
+      x: mid.x - rx * DIFFRACTION_SIDE_OFFSET,
+      y: mid.y,
+      z: mid.z - rz * DIFFRACTION_SIDE_OFFSET,
+    },
+  ];
+
+  for (const d of detours) {
+    if (!isBlockPassableAt(dimension, d.x, d.y, d.z)) continue;
+    if (
+      !isSegmentBlocked(dimension, a, d, true, false) &&
+      !isSegmentBlocked(dimension, d, b, false, true)
+    ) {
+      return "soft";
+    }
+  }
+
+  return "hard";
+}
+
 function clearPvcTags(entity) {
   for (const tag of entity.getTags()) {
-    if (tag.startsWith(SLOT_PREFIX) || tag.startsWith(BLOCKED_PREFIX)) {
+    if (
+      tag.startsWith(SLOT_PREFIX) ||
+      tag.startsWith(BLOCKED_PREFIX) ||
+      tag.startsWith(SOFT_PREFIX)
+    ) {
       entity.removeTag(tag);
     }
   }
@@ -257,8 +325,11 @@ function updateWallOcclusionTags() {
       );
       if (dist < 1 || dist > MAX_OCCLUSION_DISTANCE) continue;
 
-      if (isLineBlocked(dimA, headA, headB)) {
+      const level = classifyOcclusion(dimA, headA, headB);
+      if (level === "hard") {
         b.addTag(`${BLOCKED_PREFIX}${i}`);
+      } else if (level === "soft") {
+        b.addTag(`${SOFT_PREFIX}${i}`);
       }
     }
   }

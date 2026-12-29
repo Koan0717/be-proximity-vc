@@ -33,6 +33,7 @@ async function main(): Promise<void> {
     muteStates: muteSync.getMuteStates(),
     dummy: bedrock.latestDummy,
     occludedPairs: bedrock.latestOccludedPairs,
+    softOccludedPairs: bedrock.latestSoftOccludedPairs,
   }));
   mixerRef = mixer;
 
