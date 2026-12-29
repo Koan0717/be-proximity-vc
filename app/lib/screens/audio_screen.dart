@@ -16,6 +16,8 @@ class _AudioScreenState extends State<AudioScreen> {
   double? _panStrength;
   double? _cutoffHz;
   double? _caveWet;
+  double? _wallGain;
+  double? _wallCutoffHz;
   double? _dummyDelayMs;
 
   @override
@@ -30,6 +32,8 @@ class _AudioScreenState extends State<AudioScreen> {
     final pan = _panStrength ?? cfg?.panStrength ?? 0.85;
     final cutoff = _cutoffHz ?? cfg?.underwaterCutoffHz ?? 500;
     final caveWet = _caveWet ?? cfg?.caveReverbWet ?? 0.4;
+    final wallGain = _wallGain ?? cfg?.wallOcclusionGain ?? 0;
+    final wallCutoff = _wallCutoffHz ?? cfg?.wallMuffleCutoffHz ?? 600;
     final dummyDelay = _dummyDelayMs ?? cfg?.dummyEchoDelayMs ?? 500;
 
     return ListView(
@@ -232,6 +236,94 @@ class _AudioScreenState extends State<AudioScreen> {
                   value: cfg?.forceCaveReverb ?? false,
                   onChanged: enabled
                       ? (v) => c.updateMixerConfig({'forceCaveReverb': v})
+                      : null,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('壁遮蔽（オクルージョン）の設定', style: Theme.of(context).textTheme.titleMedium),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('壁遮蔽を有効にする'),
+                  subtitle: const Text('壁や閉じた扉などを挟むと声を遮断・減衰します'),
+                  value: cfg?.wallOcclusionEnabled ?? true,
+                  onChanged: enabled
+                      ? (v) => c.updateMixerConfig({'wallOcclusionEnabled': v})
+                      : null,
+                ),
+                Text('壁越しの音量: ${(wallGain * 100).round()}%（0%で完全無音）'),
+                Slider(
+                  value: wallGain.clamp(0, 1),
+                  min: 0,
+                  max: 1,
+                  divisions: 20,
+                  label: '${(wallGain * 100).round()}%',
+                  onChanged: enabled
+                      ? (v) => setState(() => _wallGain = v)
+                      : null,
+                  onChangeEnd: enabled
+                      ? (v) async {
+                          setState(() => _wallGain = null);
+                          await c.updateMixerConfig({'wallOcclusionGain': v});
+                        }
+                      : null,
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ActionChip(
+                      label: const Text('無音 (0%)'),
+                      onPressed: enabled
+                          ? () => c.updateMixerConfig({'wallOcclusionGain': 0})
+                          : null,
+                    ),
+                    ActionChip(
+                      label: const Text('小 (20%)'),
+                      onPressed: enabled
+                          ? () => c.updateMixerConfig({'wallOcclusionGain': 0.2})
+                          : null,
+                    ),
+                    ActionChip(
+                      label: const Text('中 (40%)'),
+                      onPressed: enabled
+                          ? () => c.updateMixerConfig({'wallOcclusionGain': 0.4})
+                          : null,
+                    ),
+                  ],
+                ),
+                const Divider(),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('壁越しにこもった音にする（ローパス）'),
+                  subtitle: const Text('壁越しの音量を 20% などにすると効果的です'),
+                  value: cfg?.wallMuffleEnabled ?? false,
+                  onChanged: enabled
+                      ? (v) => c.updateMixerConfig({'wallMuffleEnabled': v})
+                      : null,
+                ),
+                Text('壁越しカットオフ周波数: ${wallCutoff.toStringAsFixed(0)} Hz（低いほどこもります）'),
+                Slider(
+                  value: wallCutoff.clamp(250, 1500),
+                  min: 250,
+                  max: 1500,
+                  divisions: 25,
+                  label: '${wallCutoff.toStringAsFixed(0)}Hz',
+                  onChanged: enabled
+                      ? (v) => setState(() => _wallCutoffHz = v)
+                      : null,
+                  onChangeEnd: enabled
+                      ? (v) async {
+                          setState(() => _wallCutoffHz = null);
+                          await c.updateMixerConfig({'wallMuffleCutoffHz': v});
+                        }
                       : null,
                 ),
               ],

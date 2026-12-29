@@ -155,6 +155,10 @@ class MixerConfig {
     this.filterSmoothMs = 80,
     this.caveReverbWet = 0.4,
     this.forceCaveReverb = false,
+    this.wallOcclusionEnabled = true,
+    this.wallOcclusionGain = 0,
+    this.wallMuffleEnabled = false,
+    this.wallMuffleCutoffHz = 600,
     this.dummySpeakerMode = false,
     this.dummyEchoDelayMs = 500,
     this.selfEchoDebug = false,
@@ -171,6 +175,10 @@ class MixerConfig {
   final double filterSmoothMs;
   final double caveReverbWet;
   final bool forceCaveReverb;
+  final bool wallOcclusionEnabled;
+  final double wallOcclusionGain;
+  final bool wallMuffleEnabled;
+  final double wallMuffleCutoffHz;
   final bool dummySpeakerMode;
   final double dummyEchoDelayMs;
   final bool selfEchoDebug;
@@ -187,6 +195,10 @@ class MixerConfig {
     double? filterSmoothMs,
     double? caveReverbWet,
     bool? forceCaveReverb,
+    bool? wallOcclusionEnabled,
+    double? wallOcclusionGain,
+    bool? wallMuffleEnabled,
+    double? wallMuffleCutoffHz,
     bool? dummySpeakerMode,
     double? dummyEchoDelayMs,
     bool? selfEchoDebug,
@@ -204,6 +216,10 @@ class MixerConfig {
       filterSmoothMs: filterSmoothMs ?? this.filterSmoothMs,
       caveReverbWet: caveReverbWet ?? this.caveReverbWet,
       forceCaveReverb: forceCaveReverb ?? this.forceCaveReverb,
+      wallOcclusionEnabled: wallOcclusionEnabled ?? this.wallOcclusionEnabled,
+      wallOcclusionGain: wallOcclusionGain ?? this.wallOcclusionGain,
+      wallMuffleEnabled: wallMuffleEnabled ?? this.wallMuffleEnabled,
+      wallMuffleCutoffHz: wallMuffleCutoffHz ?? this.wallMuffleCutoffHz,
       dummySpeakerMode: dummySpeakerMode ?? this.dummySpeakerMode,
       dummyEchoDelayMs: dummyEchoDelayMs ?? this.dummyEchoDelayMs,
       selfEchoDebug: selfEchoDebug ?? this.selfEchoDebug,
@@ -225,6 +241,11 @@ class MixerConfig {
       filterSmoothMs: (json['filterSmoothMs'] as num?)?.toDouble() ?? 80,
       caveReverbWet: (json['caveReverbWet'] as num?)?.toDouble() ?? 0.4,
       forceCaveReverb: json['forceCaveReverb'] == true,
+      wallOcclusionEnabled: json['wallOcclusionEnabled'] != false,
+      wallOcclusionGain: (json['wallOcclusionGain'] as num?)?.toDouble() ?? 0,
+      wallMuffleEnabled: json['wallMuffleEnabled'] == true,
+      wallMuffleCutoffHz:
+          (json['wallMuffleCutoffHz'] as num?)?.toDouble() ?? 600,
       dummySpeakerMode: json['dummySpeakerMode'] == true,
       dummyEchoDelayMs: (json['dummyEchoDelayMs'] as num?)?.toDouble() ?? 500,
       selfEchoDebug: json['selfEchoDebug'] == true,
