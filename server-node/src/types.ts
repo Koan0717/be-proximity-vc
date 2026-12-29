@@ -42,6 +42,8 @@ export interface MixerConfig {
   forceCaveReverb: boolean;
   wallOcclusionEnabled: boolean;
   wallOcclusionGain: number;
+  wallMuffleEnabled: boolean;
+  wallMuffleCutoffHz: number;
   dummySpeakerMode: boolean;
   dummyEchoDelayMs: number;
 }
@@ -65,6 +67,8 @@ export const DEFAULT_MIXER_CONFIG: MixerConfig = {
   forceCaveReverb: false,
   wallOcclusionEnabled: true,
   wallOcclusionGain: 0,
+  wallMuffleEnabled: false,
+  wallMuffleCutoffHz: 600,
   dummySpeakerMode: false,
   dummyEchoDelayMs: 500,
 };

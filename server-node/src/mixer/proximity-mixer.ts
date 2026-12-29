@@ -57,10 +57,12 @@ interface ListenerState {
   userId: string;
   sink: ListenerSink;
   speakerGains: Map<string, number>;
+  wallFilters: Map<string, UnderwaterFilter>;
   filterL: UnderwaterFilter;
   filterR: UnderwaterFilter;
   reverb: CaveReverb;
   limiter: LimiterSoftClip;
+  wallScratch: Float32Array;
   sumLeft: Float32Array;
   sumRight: Float32Array;
   outPcm: Buffer;
@@ -75,6 +77,16 @@ function makeFilter(config: RuntimeConfig): UnderwaterFilter {
     q: config.underwaterQ,
     wetGainDb: config.underwaterGainDb,
     hysteresisMs: config.underwaterHysteresisMs,
+    smoothTauMs: config.filterSmoothMs,
+  });
+}
+
+function makeWallFilter(config: RuntimeConfig): UnderwaterFilter {
+  return new UnderwaterFilter({
+    wetCutoffHz: config.wallMuffleCutoffHz,
+    q: 0.707,
+    wetGainDb: 0,
+    hysteresisMs: 0,
     smoothTauMs: config.filterSmoothMs,
   });
 }
@@ -142,9 +154,16 @@ export class ProximityMixer {
       speaker.filter.updateParams(filterPatch);
       speaker.dummyFilter.updateParams(filterPatch);
     }
+    const wallFilterPatch = {
+      wetCutoffHz: this.config.wallMuffleCutoffHz,
+      smoothTauMs: this.config.filterSmoothMs,
+    };
     for (const listener of this.listeners.values()) {
       listener.filterL.updateParams(filterPatch);
       listener.filterR.updateParams(filterPatch);
+      for (const wf of listener.wallFilters.values()) {
+        wf.updateParams(wallFilterPatch);
+      }
     }
     return this.getConfig();
   }
@@ -163,10 +182,12 @@ export class ProximityMixer {
       userId,
       sink,
       speakerGains: new Map(),
+      wallFilters: new Map(),
       filterL: makeFilter(this.config),
       filterR: makeFilter(this.config),
       reverb: new CaveReverb(),
       limiter: new LimiterSoftClip(),
+      wallScratch: new Float32Array(FRAME_SAMPLES),
       sumLeft: new Float32Array(FRAME_SAMPLES),
       sumRight: new Float32Array(FRAME_SAMPLES),
       outPcm: Buffer.alloc(FRAME_SAMPLES * 4),
@@ -190,6 +211,8 @@ export class ProximityMixer {
     for (const other of this.listeners.values()) {
       other.speakerGains.delete(userId);
       other.speakerGains.delete(`dummy:${userId}`);
+      other.wallFilters.delete(userId);
+      other.wallFilters.delete(`dummy:${userId}`);
     }
   }
 
@@ -368,6 +391,7 @@ export class ProximityMixer {
             let targetGain = 0;
             let panL = 1;
             let panR = 1;
+            let dummyOccluded = false;
 
             if (dummy.dimension === listenerPlayer.dimension) {
               const dist = distance3D(listenerPlayer.position, dummy.position);
@@ -380,6 +404,7 @@ export class ProximityMixer {
                 this.config.wallOcclusionEnabled &&
                 occludedPairs?.has(makePairKey(listenerPlayer.uniqueId, dummy.uniqueId))
               ) {
+                dummyOccluded = true;
                 targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
               }
               const pan = computeStereoPan(
@@ -405,7 +430,20 @@ export class ProximityMixer {
             ) {
               listenerHasAudio = true;
               if (dummy.inCave) anyAudibleSpeakerInCave = true;
-              const src = speaker.processedDummyFrame;
+              let src = speaker.processedDummyFrame;
+              if (this.config.wallMuffleEnabled || listener.wallFilters.has(dummyKey)) {
+                let wf = listener.wallFilters.get(dummyKey);
+                if (!wf) {
+                  wf = makeWallFilter(this.config);
+                  listener.wallFilters.set(dummyKey, wf);
+                }
+                const wantMuffle = this.config.wallMuffleEnabled && dummyOccluded;
+                if (wantMuffle || wf.isActive || wf.currentCutoffHz < 17500) {
+                  listener.wallScratch.set(src);
+                  wf.processBlockInPlace(listener.wallScratch, wantMuffle, FRAME_MS);
+                  src = listener.wallScratch;
+                }
+              }
               const deltaGain = nextGain - prevGain;
               for (let i = 0; i < FRAME_SAMPLES; i++) {
                 const g = prevGain + (deltaGain * i) / FRAME_SAMPLES;
@@ -423,6 +461,7 @@ export class ProximityMixer {
         let panL = 1;
         let panR = 1;
         let speakerInCave = false;
+        let speakerOccluded = false;
 
         if (isSelf && this.config.selfEchoDebug) {
           targetGain = 1.0;
@@ -442,6 +481,7 @@ export class ProximityMixer {
                 makePairKey(listenerPlayer.uniqueId, speakerPlayer.uniqueId),
               )
             ) {
+              speakerOccluded = true;
               targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
             }
             const pan = computeStereoPan(
@@ -470,7 +510,20 @@ export class ProximityMixer {
 
         listenerHasAudio = true;
         if (speakerInCave) anyAudibleSpeakerInCave = true;
-        const src = speaker.processedFrame;
+        let src = speaker.processedFrame;
+        if (this.config.wallMuffleEnabled || listener.wallFilters.has(speaker.userId)) {
+          let wf = listener.wallFilters.get(speaker.userId);
+          if (!wf) {
+            wf = makeWallFilter(this.config);
+            listener.wallFilters.set(speaker.userId, wf);
+          }
+          const wantMuffle = this.config.wallMuffleEnabled && speakerOccluded;
+          if (wantMuffle || wf.isActive || wf.currentCutoffHz < 17500) {
+            listener.wallScratch.set(src);
+            wf.processBlockInPlace(listener.wallScratch, wantMuffle, FRAME_MS);
+            src = listener.wallScratch;
+          }
+        }
         const sumL = listener.sumLeft;
         const sumR = listener.sumRight;
         const deltaGain = nextGain - prevGain;

@@ -275,3 +275,38 @@ test("ProximityMixer silences or attenuates occluded pairs when wallOcclusionEna
   const openRms = pcmRms(sinkOpen.encoded.at(-1)!);
   assert.ok(muffledRms < openRms * 0.4, `expected muffled (${muffledRms}) < 0.4 * open (${openRms})`);
 });
+
+test("ProximityMixer muffles high frequencies through walls when wallMuffleEnabled is true", () => {
+  const links = new Map([
+    ["u1", "Alice"],
+    ["u2", "Bob"],
+  ]);
+  const mutes = new Map<string, VoiceMuteState>();
+  const players = [makePlayer("Alice", 0), makePlayer("Bob", 2)];
+  const occluded = new Set([makePairKey("uid-Alice", "uid-Bob")]);
+
+  const runWall = (muffle: boolean): number => {
+    const mixer = new ProximityMixer(
+      () => ({ players, links, muteStates: mutes, occludedPairs: occluded }),
+      {
+        gainSmoothMs: 1,
+        filterSmoothMs: 1,
+        wallOcclusionEnabled: true,
+        wallOcclusionGain: 0.5,
+        wallMuffleEnabled: muffle,
+        wallMuffleCutoffHz: 500,
+      },
+    );
+    const sink = createFakeSink();
+    mixer.registerListener("u2", sink);
+    for (let i = 0; i < 20; i++) {
+      mixer.pushSpeakerFrame("u1", makeSine(4000));
+      mixer.mixSingleTick(players, links, mutes, null, occluded);
+    }
+    return pcmRms(sink.encoded.at(-1)!);
+  };
+
+  const clearRms = runWall(false);
+  const muffledRms = runWall(true);
+  assert.ok(muffledRms < clearRms * 0.25, `expected wallMuffle (${muffledRms}) << unmuffled (${clearRms})`);
+});
