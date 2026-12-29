@@ -360,3 +360,43 @@ test("ProximityMixer applies softer attenuation and light low-pass for diffracti
   const softHigh = run(undefined, soft, 4000);
   assert.ok(softHigh < softLow * 0.6, `expected soft 4kHz (${softHigh}) < 0.6 * soft 400Hz (${softLow})`);
 });
+
+test("ProximityMixer applies in-game mute, speaker mic volume, and per-player listener volume", () => {
+  const links = new Map([
+    ["u1", "Alice"],
+    ["u2", "Bob"],
+  ]);
+  const mutes = new Map<string, VoiceMuteState>();
+  const players = [makePlayer("Alice", 0), makePlayer("Bob", 2)];
+
+  const run = (
+    mcMuted?: ReadonlySet<string>,
+    micVols?: ReadonlyMap<string, number>,
+    listenerVols?: ReadonlyMap<string, ReadonlyMap<string, number>>,
+  ): number => {
+    const mixer = new ProximityMixer(
+      () => ({ players, links, muteStates: mutes }),
+      { gainSmoothMs: 1, wallOcclusionEnabled: false },
+    );
+    const sink = createFakeSink();
+    mixer.registerListener("u2", sink);
+    for (let i = 0; i < 6; i++) {
+      mixer.pushSpeakerFrame("u1", makeSine(440));
+      mixer.mixSingleTick(players, links, mutes, null, undefined, undefined, mcMuted, micVols, listenerVols);
+    }
+    return sink.encoded.length > 0 ? pcmRms(sink.encoded.at(-1)!) : 0;
+  };
+
+  const baseRms = run();
+  const mutedRms = run(new Set(["uid-Alice"]));
+  const quietMicRms = run(undefined, new Map([["uid-Alice", 0.5]]));
+  const quietListenerRms = run(
+    undefined,
+    undefined,
+    new Map([["uid-Bob", new Map([["uid-Alice", 0.5]])]]),
+  );
+
+  assert.equal(mutedRms, 0);
+  assert.ok(quietMicRms < baseRms * 0.65 && quietMicRms > baseRms * 0.35);
+  assert.ok(quietListenerRms < baseRms * 0.65 && quietListenerRms > baseRms * 0.35);
+});

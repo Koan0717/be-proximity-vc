@@ -26,6 +26,30 @@ interface PendingCommand {
   timer: NodeJS.Timeout;
 }
 
+export function parseScoreboardList(statusMessage: string): {
+  micPct: number | null;
+  targetVolumes: Map<number, number>;
+} {
+  let micPct: number | null = null;
+  const targetVolumes = new Map<number, number>();
+  const re = /\b(pvc_mic|pvc_v_(\d+))\s*:\s*(-?\d+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(statusMessage)) !== null) {
+    const key = match[1];
+    const value = Number(match[3]);
+    if (!Number.isFinite(value)) continue;
+    if (key === "pvc_mic") {
+      micPct = value;
+    } else {
+      const slot = Number(match[2]);
+      if (Number.isInteger(slot) && slot >= 0) {
+        targetVolumes.set(slot, value);
+      }
+    }
+  }
+  return { micPct, targetVolumes };
+}
+
 export interface BedrockWsBridgeOptions {
   host: string;
   port: number;
@@ -64,6 +88,10 @@ export class BedrockWsBridge extends EventEmitter {
   private caveUniqueIds = new Set<string>();
   private occludedPairs = new Set<string>();
   private softOccludedPairs = new Set<string>();
+  private mcMutedUniqueIds = new Set<string>();
+  private micVolumes = new Map<string, number>();
+  private listenerVolumes = new Map<string, Map<string, number>>();
+  private lastScorePollAt = 0;
   private players: PlayerState[] = [];
   private dummy: DummySpeakerState | null = null;
 
@@ -124,6 +152,18 @@ export class BedrockWsBridge extends EventEmitter {
 
   get latestSoftOccludedPairs(): ReadonlySet<string> {
     return this.softOccludedPairs;
+  }
+
+  get latestMcMutedUniqueIds(): ReadonlySet<string> {
+    return this.mcMutedUniqueIds;
+  }
+
+  get latestMicVolumes(): ReadonlyMap<string, number> {
+    return this.micVolumes;
+  }
+
+  get latestListenerVolumes(): ReadonlyMap<string, ReadonlyMap<string, number>> {
+    return this.listenerVolumes;
   }
 
   async start(): Promise<void> {
@@ -301,6 +341,10 @@ export class BedrockWsBridge extends EventEmitter {
     this.caveUniqueIds.clear();
     this.occludedPairs.clear();
     this.softOccludedPairs.clear();
+    this.mcMutedUniqueIds.clear();
+    this.micVolumes.clear();
+    this.listenerVolumes.clear();
+    this.lastScorePollAt = 0;
     this.players = [];
     this.dummy = null;
 
@@ -354,6 +398,7 @@ export class BedrockWsBridge extends EventEmitter {
         pending.commandLine.startsWith("kill @e[type=armor_stand") ||
         pending.commandLine.startsWith("querytarget @a[tag=") ||
         pending.commandLine.startsWith("querytarget @e[type=armor_stand") ||
+        pending.commandLine.startsWith("scoreboard players list ") ||
         (pending.commandLine.startsWith("execute ") &&
           pending.commandLine.includes(" if block "));
       if (statusCode !== 0 && !isExpectedEmptySelector) {
@@ -607,7 +652,51 @@ export class BedrockWsBridge extends EventEmitter {
         }
       }
     }
+    await this.pollInGameControls(slotToUid);
     return { hard, soft };
+  }
+
+  private async pollInGameControls(slotToUid: ReadonlyMap<number, string>): Promise<void> {
+    // マイクラ内のミュート状態（pvc_muted タグ）
+    const mutedBody = await this.sendCommand("querytarget @a[tag=pvc_muted]");
+    const nextMuted = new Set<string>();
+    for (const e of parseQueryTargetDetails(mutedBody.details)) {
+      nextMuted.add(e.uniqueId);
+    }
+    this.mcMutedUniqueIds = nextMuted;
+
+    // 音量スコアボードは約 1 秒間隔で更新
+    const now = Date.now();
+    if (now - this.lastScorePollAt < 900) return;
+    this.lastScorePollAt = now;
+
+    const nextMic = new Map<string, number>();
+    const nextListener = new Map<string, Map<string, number>>();
+    for (const player of this.players) {
+      if (!player.name || player.name.startsWith("uid:")) continue;
+      const escaped = player.name.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const body = await this.sendCommand(`scoreboard players list "${escaped}"`);
+      const statusMsg = typeof body.statusMessage === "string" ? body.statusMessage : "";
+      if (!statusMsg) continue;
+
+      const parsed = parseScoreboardList(statusMsg);
+      if (parsed.micPct !== null) {
+        nextMic.set(player.uniqueId, Math.max(0, Math.min(2, parsed.micPct / 100)));
+      }
+      if (parsed.targetVolumes.size > 0) {
+        const perSpeaker = new Map<string, number>();
+        for (const [slot, pct] of parsed.targetVolumes.entries()) {
+          const speakerUid = slotToUid.get(slot);
+          if (!speakerUid || speakerUid === player.uniqueId) continue;
+          perSpeaker.set(speakerUid, Math.max(0, Math.min(2, pct / 100)));
+        }
+        if (perSpeaker.size > 0) {
+          nextListener.set(player.uniqueId, perSpeaker);
+        }
+      }
+    }
+    this.micVolumes = nextMic;
+    this.listenerVolumes = nextListener;
   }
 
   private async pollWallOcclusion(): Promise<void> {

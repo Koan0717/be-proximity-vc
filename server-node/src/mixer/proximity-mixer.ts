@@ -120,6 +120,9 @@ export class ProximityMixer {
     dummy?: DummySpeakerState | null;
     occludedPairs?: ReadonlySet<string>;
     softOccludedPairs?: ReadonlySet<string>;
+    mcMutedUniqueIds?: ReadonlySet<string>;
+    micVolumes?: ReadonlyMap<string, number>;
+    listenerVolumes?: ReadonlyMap<string, ReadonlyMap<string, number>>;
   };
 
   constructor(
@@ -130,6 +133,9 @@ export class ProximityMixer {
       dummy?: DummySpeakerState | null;
       occludedPairs?: ReadonlySet<string>;
       softOccludedPairs?: ReadonlySet<string>;
+      mcMutedUniqueIds?: ReadonlySet<string>;
+      micVolumes?: ReadonlyMap<string, number>;
+      listenerVolumes?: ReadonlyMap<string, ReadonlyMap<string, number>>;
     },
     initialConfig: Partial<RuntimeConfig> = {},
   ) {
@@ -270,8 +276,17 @@ export class ProximityMixer {
     this.nextTickNs = process.hrtime.bigint() + frameNs;
     const loop = () => {
       if (!this.running) return;
-      const { players, links, muteStates, dummy, occludedPairs, softOccludedPairs } =
-        this.getStateFn();
+      const {
+        players,
+        links,
+        muteStates,
+        dummy,
+        occludedPairs,
+        softOccludedPairs,
+        mcMutedUniqueIds,
+        micVolumes,
+        listenerVolumes,
+      } = this.getStateFn();
       this.mixSingleTick(
         players,
         links,
@@ -279,6 +294,9 @@ export class ProximityMixer {
         dummy ?? null,
         occludedPairs,
         softOccludedPairs,
+        mcMutedUniqueIds,
+        micVolumes,
+        listenerVolumes,
       );
 
       this.nextTickNs += frameNs;
@@ -308,6 +326,9 @@ export class ProximityMixer {
     dummy: DummySpeakerState | null = null,
     occludedPairs?: ReadonlySet<string>,
     softOccludedPairs?: ReadonlySet<string>,
+    mcMutedUniqueIds?: ReadonlySet<string>,
+    micVolumes?: ReadonlyMap<string, number>,
+    listenerVolumes?: ReadonlyMap<string, ReadonlyMap<string, number>>,
   ): void {
     this.tickCount++;
     const playerByLowerName = new Map<string, PlayerState>();
@@ -499,14 +520,25 @@ export class ProximityMixer {
               this.config.minDistance,
               this.config.maxDistance,
             );
-            if (this.config.wallOcclusionEnabled) {
-              const key = makePairKey(listenerPlayer.uniqueId, speakerPlayer.uniqueId);
-              if (occludedPairs?.has(key)) {
-                speakerOcclusion = "hard";
-                targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
-              } else if (softOccludedPairs?.has(key)) {
-                speakerOcclusion = "soft";
-                targetGain *= SOFT_OCCLUSION_GAIN;
+            if (mcMutedUniqueIds?.has(speakerPlayer.uniqueId)) {
+              targetGain = 0;
+            } else {
+              const micVol = clamp(micVolumes?.get(speakerPlayer.uniqueId) ?? 1, 0, 2);
+              const perListenerVol = clamp(
+                listenerVolumes?.get(listenerPlayer.uniqueId)?.get(speakerPlayer.uniqueId) ?? 1,
+                0,
+                2,
+              );
+              targetGain *= micVol * perListenerVol;
+              if (this.config.wallOcclusionEnabled) {
+                const key = makePairKey(listenerPlayer.uniqueId, speakerPlayer.uniqueId);
+                if (occludedPairs?.has(key)) {
+                  speakerOcclusion = "hard";
+                  targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
+                } else if (softOccludedPairs?.has(key)) {
+                  speakerOcclusion = "soft";
+                  targetGain *= SOFT_OCCLUSION_GAIN;
+                }
               }
             }
             const pan = computeStereoPan(

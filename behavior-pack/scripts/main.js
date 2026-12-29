@@ -1,15 +1,32 @@
-import { system, world } from "@minecraft/server";
+import { ItemStack, system, world } from "@minecraft/server";
+import { ActionFormData, ModalFormData } from "@minecraft/server-ui";
 
 const ACTIVE_TAG = "pvc_bp_active";
 const DUMMY_TAG = "be_pvc_dummy";
+const MUTED_TAG = "pvc_muted";
 const SLOT_PREFIX = "pvc_slot_";
 const BLOCKED_PREFIX = "pvc_blk_";
 const SOFT_PREFIX = "pvc_soft_";
+
+const ITEM_SETTINGS = "pvc:settings";
+const ITEM_MIC_MUTE = "pvc:mic_mute";
+const ITEM_MIC_UNMUTE = "pvc:mic_unmute";
+
+const SCORE_MIC_OBJ = "pvc_mic";
+const SCORE_VOL_PREFIX = "pvc_v_";
 
 const CHECK_INTERVAL_TICKS = 5; // 約 250ms 周期
 const MAX_OCCLUSION_DISTANCE = 28; // server-node のデフォルト maxDistance (24m) より少し広め
 const DIFFRACTION_SIDE_OFFSET = 1.8; // 柱・低い壁・角を回り込む横/上オフセット
 const DIFFRACTION_DOWN_OFFSET = 1.2; // 床側の隙間を見るオフセット
+
+// プレイヤー個別の音量設定メモリ（ワールド参加中保持）
+// micVolumes: Map<playerId, percent (0..200)>
+const micVolumes = new Map();
+// listenerPlayerVolumes: Map<listenerId, Map<speakerId, percent (0..200)>>
+const listenerPlayerVolumes = new Map();
+// 最新の entity.id -> slot インデックス
+let latestSlotByEntityId = new Map();
 
 const EXACT_PASSABLE_IDS = new Set([
   "air",
@@ -284,17 +301,82 @@ function collectTargets() {
   return targets;
 }
 
+function getOrCreateObjective(name) {
+  let obj = world.scoreboard.getObjective(name);
+  if (!obj) {
+    obj = world.scoreboard.addObjective(name, name);
+  }
+  return obj;
+}
+
+function syncPlayerVolumeScores(player) {
+  try {
+    const micObj = getOrCreateObjective(SCORE_MIC_OBJ);
+    const micPct = micVolumes.get(player.id) ?? 100;
+    micObj.setScore(player, micPct);
+
+    const perSpeaker = listenerPlayerVolumes.get(player.id);
+    if (!perSpeaker || perSpeaker.size === 0) return;
+
+    for (const [speakerId, pct] of perSpeaker.entries()) {
+      const slot = latestSlotByEntityId.get(speakerId);
+      if (slot === undefined) continue;
+      const obj = getOrCreateObjective(`${SCORE_VOL_PREFIX}${slot}`);
+      obj.setScore(player, pct);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function resetPlayerVolumeScores(player) {
+  micVolumes.set(player.id, 100);
+  listenerPlayerVolumes.delete(player.id);
+  try {
+    const micObj = getOrCreateObjective(SCORE_MIC_OBJ);
+    micObj.setScore(player, 100);
+    for (const obj of world.scoreboard.getObjectives()) {
+      if (obj.id.startsWith(SCORE_VOL_PREFIX)) {
+        try {
+          obj.removeParticipant(player);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function updateWallOcclusionTags() {
   const targets = collectTargets();
   if (targets.length === 0) return;
 
+  const nextSlots = new Map();
+  let slotChanged = false;
+
   for (let i = 0; i < targets.length; i++) {
     const { entity, isPlayer } = targets[i];
+    nextSlots.set(entity.id, i);
+    if (latestSlotByEntityId.get(entity.id) !== i) {
+      slotChanged = true;
+    }
+
     clearPvcTags(entity);
     if (isPlayer && !entity.hasTag(ACTIVE_TAG)) {
       entity.addTag(ACTIVE_TAG);
     }
     entity.addTag(`${SLOT_PREFIX}${i}`);
+  }
+
+  latestSlotByEntityId = nextSlots;
+
+  // スロット番号が変わった場合、各プレイヤーの個別音量スコアを再同期
+  if (slotChanged) {
+    for (const p of world.getAllPlayers()) {
+      syncPlayerVolumeScores(p);
+    }
   }
 
   for (let i = 0; i < targets.length; i++) {
@@ -334,6 +416,242 @@ function updateWallOcclusionTags() {
     }
   }
 }
+
+/**
+ * インベントリ内のミュート/解除アイテムを現在の状態に揃える。
+ */
+function syncMuteItemsInInventory(player, muted) {
+  const fromId = muted ? ITEM_MIC_MUTE : ITEM_MIC_UNMUTE;
+  const toId = muted ? ITEM_MIC_UNMUTE : ITEM_MIC_MUTE;
+  try {
+    const inv = player.getComponent("minecraft:inventory");
+    const container = inv?.container;
+    if (!container) return;
+    for (let i = 0; i < container.size; i++) {
+      const item = container.getItem(i);
+      if (item && item.typeId === fromId) {
+        container.setItem(i, new ItemStack(toId, item.amount));
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function setPlayerMuted(player, muted, preferredSlot = undefined) {
+  if (muted) {
+    player.addTag(MUTED_TAG);
+  } else {
+    player.removeTag(MUTED_TAG);
+  }
+
+  // 使用した手持ちスロットを優先して差し替え
+  if (preferredSlot !== undefined) {
+    try {
+      const inv = player.getComponent("minecraft:inventory");
+      const container = inv?.container;
+      if (container) {
+        const current = container.getItem(preferredSlot);
+        const targetId = muted ? ITEM_MIC_UNMUTE : ITEM_MIC_MUTE;
+        if (current && (current.typeId === ITEM_MIC_MUTE || current.typeId === ITEM_MIC_UNMUTE)) {
+          container.setItem(preferredSlot, new ItemStack(targetId, 1));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  syncMuteItemsInInventory(player, muted);
+
+  const msg = muted
+    ? "§c[VC] マイクをミュートにしました"
+    : "§a[VC] マイクミュートを解除しました";
+  try {
+    player.onScreenDisplay.setActionBar(msg);
+  } catch {
+    // ignore
+  }
+}
+
+function giveVcItems(player) {
+  try {
+    const inv = player.getComponent("minecraft:inventory");
+    const container = inv?.container;
+    if (!container) return;
+
+    const muted = player.hasTag(MUTED_TAG);
+    const micItemId = muted ? ITEM_MIC_UNMUTE : ITEM_MIC_MUTE;
+
+    let hasSettings = false;
+    let hasMicItem = false;
+    for (let i = 0; i < container.size; i++) {
+      const item = container.getItem(i);
+      if (!item) continue;
+      if (item.typeId === ITEM_SETTINGS) hasSettings = true;
+      if (item.typeId === ITEM_MIC_MUTE || item.typeId === ITEM_MIC_UNMUTE) hasMicItem = true;
+    }
+
+    if (!hasSettings) container.addItem(new ItemStack(ITEM_SETTINGS, 1));
+    if (!hasMicItem) container.addItem(new ItemStack(micItemId, 1));
+    player.onScreenDisplay.setActionBar("§b[VC] 設定・ミュートアイテムを付与しました");
+  } catch {
+    // ignore
+  }
+}
+
+async function openMicVolumeForm(player) {
+  const current = micVolumes.get(player.id) ?? 100;
+  const form = new ModalFormData()
+    .title("自分のマイク音量")
+    .slider("マイク音量 (%)", 0, 200, 10, current);
+
+  const res = await form.show(player);
+  if (res.canceled) return;
+  const value = Number(res.formValues?.[0] ?? 100);
+  const clamped = Math.max(0, Math.min(200, Math.round(value / 10) * 10));
+  micVolumes.set(player.id, clamped);
+  syncPlayerVolumeScores(player);
+  player.onScreenDisplay.setActionBar(`§a[VC] 自分のマイク音量: ${clamped}%`);
+}
+
+async function openPlayerVolumeList(player) {
+  const others = world.getAllPlayers().filter((p) => p.id !== player.id);
+  if (others.length === 0) {
+    const info = new ActionFormData()
+      .title("プレイヤーごとの音量")
+      .body("現在ワールド内に他のプレイヤーがいません。")
+      .button("戻る");
+    await info.show(player);
+    await openSettingsMenu(player);
+    return;
+  }
+
+  const perSpeaker = listenerPlayerVolumes.get(player.id) ?? new Map();
+  const form = new ActionFormData()
+    .title("プレイヤーごとの音量")
+    .body("音量を調整するプレイヤーを選んでください。");
+
+  for (const target of others) {
+    const pct = perSpeaker.get(target.id) ?? 100;
+    form.button(`${target.name}  (${pct}%)`);
+  }
+  form.button("戻る");
+
+  const res = await form.show(player);
+  if (res.canceled || res.selection === undefined) return;
+  if (res.selection >= others.length) {
+    await openSettingsMenu(player);
+    return;
+  }
+
+  const target = others[res.selection];
+  const current = perSpeaker.get(target.id) ?? 100;
+  const sliderForm = new ModalFormData()
+    .title(`${target.name} の音量`)
+    .slider("聞こえる音量 (%)", 0, 200, 10, current);
+
+  const sliderRes = await sliderForm.show(player);
+  if (sliderRes.canceled) return;
+
+  const value = Number(sliderRes.formValues?.[0] ?? 100);
+  const clamped = Math.max(0, Math.min(200, Math.round(value / 10) * 10));
+  if (!listenerPlayerVolumes.has(player.id)) {
+    listenerPlayerVolumes.set(player.id, new Map());
+  }
+  listenerPlayerVolumes.get(player.id).set(target.id, clamped);
+  syncPlayerVolumeScores(player);
+  player.onScreenDisplay.setActionBar(`§a[VC] ${target.name} の音量: ${clamped}%`);
+}
+
+async function openSettingsMenu(player) {
+  const muted = player.hasTag(MUTED_TAG);
+  const micPct = micVolumes.get(player.id) ?? 100;
+  const form = new ActionFormData()
+    .title("VC 設定")
+    .body(
+      `マイク状態: ${muted ? "§cミュート中" : "§aON"}\n` +
+        `自分のマイク音量: ${micPct}%`,
+    )
+    .button("自分のマイク音量")
+    .button("プレイヤーごとの音量")
+    .button(muted ? "マイクミュートを解除" : "マイクをミュートにする")
+    .button("音量設定をリセット (100%)");
+
+  const res = await form.show(player);
+  if (res.canceled || res.selection === undefined) return;
+
+  switch (res.selection) {
+    case 0:
+      await openMicVolumeForm(player);
+      break;
+    case 1:
+      await openPlayerVolumeList(player);
+      break;
+    case 2:
+      setPlayerMuted(player, !muted);
+      break;
+    case 3:
+      resetPlayerVolumeScores(player);
+      player.onScreenDisplay.setActionBar("§b[VC] 音量設定をすべて 100% に戻しました");
+      break;
+    default:
+      break;
+  }
+}
+
+// アイテム使用イベント（歯車設定・ミュート/解除切り替え）
+world.afterEvents.itemUse.subscribe((ev) => {
+  const player = ev.source;
+  const item = ev.itemStack;
+  if (!player || !item) return;
+
+  if (item.typeId === ITEM_SETTINGS) {
+    system.run(() => {
+      void openSettingsMenu(player);
+    });
+  } else if (item.typeId === ITEM_MIC_MUTE) {
+    system.run(() => {
+      setPlayerMuted(player, true, player.selectedSlotIndex);
+    });
+  } else if (item.typeId === ITEM_MIC_UNMUTE) {
+    system.run(() => {
+      setPlayerMuted(player, false, player.selectedSlotIndex);
+    });
+  }
+});
+
+// コマンド起動 (/scriptevent pvc:settings, pvc:give, pvc:mute, pvc:unmute)
+system.afterEvents.scriptEventReceive.subscribe((ev) => {
+  const entity = ev.sourceEntity;
+  if (!entity || entity.typeId !== "minecraft:player") return;
+  const player = entity;
+
+  switch (ev.id) {
+    case "pvc:settings":
+      system.run(() => {
+        void openSettingsMenu(player);
+      });
+      break;
+    case "pvc:give":
+      system.run(() => {
+        giveVcItems(player);
+      });
+      break;
+    case "pvc:mute":
+      system.run(() => {
+        setPlayerMuted(player, true);
+      });
+      break;
+    case "pvc:unmute":
+      system.run(() => {
+        setPlayerMuted(player, false);
+      });
+      break;
+    default:
+      break;
+  }
+});
 
 system.runInterval(() => {
   try {

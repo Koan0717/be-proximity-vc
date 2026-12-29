@@ -34,6 +34,9 @@ async function main(): Promise<void> {
     dummy: bedrock.latestDummy,
     occludedPairs: bedrock.latestOccludedPairs,
     softOccludedPairs: bedrock.latestSoftOccludedPairs,
+    mcMutedUniqueIds: bedrock.latestMcMutedUniqueIds,
+    micVolumes: bedrock.latestMicVolumes,
+    listenerVolumes: bedrock.latestListenerVolumes,
   }));
   mixerRef = mixer;
 
