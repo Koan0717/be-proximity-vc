@@ -1,0 +1,3 @@
+item.pvc:settings.name=VC設定
+item.pvc:mic_mute.name=マイクミュート
+item.pvc:mic_unmute.name=マイクミュート解除
