@@ -5,6 +5,7 @@ import {
   type Guild,
   type Interaction,
   MessageFlags,
+  OverwriteType,
   PermissionFlagsBits,
   SlashCommandBuilder,
   type VoiceBasedChannel,
@@ -55,6 +56,44 @@ export function collectLobbyVoiceStates<T extends LobbyVoiceStateLike>(
     }
   }
   return result;
+}
+
+export function buildPrivateVcOverwrites(
+  everyoneRoleId: string,
+  userId: string,
+  botIds: string[],
+) {
+  return [
+    {
+      id: everyoneRoleId,
+      type: OverwriteType.Role,
+      deny: [PermissionFlagsBits.Connect],
+    },
+    {
+      id: userId,
+      type: OverwriteType.Member,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.Connect,
+        PermissionFlagsBits.Speak,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ReadMessageHistory,
+      ],
+    },
+    ...botIds.map((botId) => ({
+      id: botId,
+      type: OverwriteType.Member,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.Connect,
+        PermissionFlagsBits.Speak,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.EmbedLinks,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.ManageChannels,
+      ],
+    })),
+  ];
 }
 
 interface PoolSlot {
@@ -306,17 +345,23 @@ export class CoordinatorBot {
           );
         }
         const bot = this.relayBots[i];
-        await ch.permissionOverwrites.edit(this.guild.roles.everyone.id, {
-          Connect: false,
-        });
-        await ch.permissionOverwrites.edit(bot.botId, {
-          ViewChannel: true,
-          Connect: true,
-          Speak: true,
-          SendMessages: true,
-          EmbedLinks: true,
-          ReadMessageHistory: true,
-        });
+        await ch.permissionOverwrites.edit(
+          this.guild.roles.everyone.id,
+          { Connect: false },
+          { type: OverwriteType.Role },
+        );
+        await ch.permissionOverwrites.edit(
+          bot.botId,
+          {
+            ViewChannel: true,
+            Connect: true,
+            Speak: true,
+            SendMessages: true,
+            EmbedLinks: true,
+            ReadMessageHistory: true,
+          },
+          { type: OverwriteType.Member },
+        );
         this.slots.push({
           index: i,
           bot,
@@ -706,34 +751,11 @@ export class CoordinatorBot {
             name: desiredName,
             type: ChannelType.GuildVoice,
             parent: this.privateParentId ?? undefined,
-            permissionOverwrites: [
-              {
-                id: this.guild.roles.everyone.id,
-                deny: [PermissionFlagsBits.Connect],
-              },
-              {
-                id: userId,
-                allow: [
-                  PermissionFlagsBits.ViewChannel,
-                  PermissionFlagsBits.Connect,
-                  PermissionFlagsBits.Speak,
-                  PermissionFlagsBits.SendMessages,
-                  PermissionFlagsBits.ReadMessageHistory,
-                ],
-              },
-              ...botIds.map((botId) => ({
-                id: botId,
-                allow: [
-                  PermissionFlagsBits.ViewChannel,
-                  PermissionFlagsBits.Connect,
-                  PermissionFlagsBits.Speak,
-                  PermissionFlagsBits.SendMessages,
-                  PermissionFlagsBits.EmbedLinks,
-                  PermissionFlagsBits.ReadMessageHistory,
-                  PermissionFlagsBits.ManageChannels,
-                ],
-              })),
-            ],
+            permissionOverwrites: buildPrivateVcOverwrites(
+              this.guild.roles.everyone.id,
+              userId,
+              botIds,
+            ),
             reason: "be-proximity-vc 個別VC作成",
           });
           slot.channelId = created.id;
@@ -749,13 +771,17 @@ export class CoordinatorBot {
         } else {
           const ch = this.guild.channels.cache.get(slot.channelId);
           if (ch && ch.isVoiceBased()) {
-            await ch.permissionOverwrites.edit(userId, {
-              ViewChannel: true,
-              Connect: true,
-              Speak: true,
-              SendMessages: true,
-              ReadMessageHistory: true,
-            });
+            await ch.permissionOverwrites.edit(
+              userId,
+              {
+                ViewChannel: true,
+                Connect: true,
+                Speak: true,
+                SendMessages: true,
+                ReadMessageHistory: true,
+              },
+              { type: OverwriteType.Member },
+            );
             if (!linkedMcName || !this.bedrock.isConnected) {
               await this.postPrivateVcPanel(ch, linkedMcName);
             }
