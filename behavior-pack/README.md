@@ -12,14 +12,32 @@ Script API (JavaScript) を使って以下を提供するビヘイビアパッ�
    - `pvc:mic_mute`（**マイクミュート** アイテム）：使用するとミュートになり、手持ちが `pvc:mic_unmute` に切り替わる
    - `pvc:mic_unmute`（**マイクミュート解除** アイテム）：使用するとミュート解除され、手持ちが `pvc:mic_mute` に切り替わる
 
+## 対応バージョン
+
+- Minecraft 統合版（Bedrock Edition）**`1.21.100` 以降**（`@minecraft/server` `2.1.0` / `@minecraft/server-ui` `2.0.0`）
+
 ## 使い方
 
 1. 先に `node resource-pack/generate_textures.mjs` を実行してテクスチャ PNG を生成する
 2. ワールドに `behavior-pack/` と `resource-pack/` の両方を適用し、有効化する
-3. ゲーム内で以下のコマンドが使えます：
-   - `/scriptevent pvc:give` — 歯車設定アイテムとマイクミュートアイテムを取得
-   - `/scriptevent pvc:settings` — VC設定画面を直接開く
-   - `/scriptevent pvc:mute` / `/scriptevent pvc:unmute` — マイクミュートを切り替え
+3. ゲーム内で以下のコマンドが使えます（カスタムコマンドは管理者 / OP のみ実行可能）：
+   - `/vc item`（または `/pvc:vc item`）— 全プレイヤーに **VC設定・ミュートアイテム** を配布し、自動復旧を有効にする（すでに持っている人には重複配布しません）
+   - `/vc item off`（または `/vc item_off`）— 自動復旧を停止する
+   - `/vc settings` — VC設定画面を直接開く
+   - `/vc mute` / `/vc unmute` — マイクミュートを切り替え
+
+   互換用の `/scriptevent` コマンドも利用できます：
+   - `/scriptevent pvc:item` — 全員へ配布＆自動復旧 ON
+   - `/scriptevent pvc:item_off` — 自動復旧 OFF
+   - `/scriptevent pvc:give` — 実行者本人に不足分のロック付きアイテムを付与
+   - `/scriptevent pvc:settings` / `/scriptevent pvc:mute` / `/scriptevent pvc:unmute`
+
+## 配布アイテムの仕様
+
+- インベントリ内で**自由に移動可能**ですが、**落とせない・チェストに入れられない**（`ItemLockMode.inventory`）かつ**死亡時も消えない**（`keepOnDeath = true`）設定で配布されます。
+- ミュート ↔ ミュート解除でアイテムが切り替わる際もロック・死亡時保持設定を引き継ぎます。
+- `/vc item` で自動復旧を ON にしている間は、ワールド再起動後も維持され、途中参加・リスポーン時やバグ等でアイテムが消えた場合（約3秒連続欠損を確認後）に自動で再配布されます。
+- ドラッグ移動中やオフハンド保持中は所持中とみなすため、重複増殖しません。
 
 ## server-node との同期方法
 
