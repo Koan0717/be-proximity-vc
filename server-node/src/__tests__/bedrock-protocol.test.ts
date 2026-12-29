@@ -7,13 +7,16 @@ import {
   buildActionbarCommand,
   buildCaveCommands,
   buildClearDummyCommands,
+  buildDiscordMuteTagCommand,
   buildLineOfSightCommands,
+  buildProximityTextConfigCommand,
   buildQueryDummyCommands,
   buildQueryTargetForPlayerCommand,
   buildSpawnDummyCommands,
   buildUnderwaterCommands,
   createCommandRequest,
   parseListPlayers,
+  parseProximityTextPayloads,
   parseQueryTargetDetails,
   parseTestforVictims,
   sampleSegmentBlocks,
@@ -89,6 +92,9 @@ test("dummy and cave command builders generate valid Bedrock commands", () => {
 
   const cave = buildCaveCommands();
   assert.ok(cave.includes("tag @a remove cave_roof"));
+  assert.ok(cave.some((c) => c.includes("if block ~ ~3 ~ stone unless block ~ ~4 ~ air")));
+  assert.ok(cave.some((c) => c.includes("if block ~ ~3 ~ deepslate unless block ~ ~4 ~ air")));
+  assert.ok(!cave.some((c) => c.includes("unless block ~ ~3 ~ air")));
   assert.ok(cave.includes("querytarget @a[tag=cave_roof,tag=cave_wall]"));
   assert.ok(cave.includes(`querytarget @e[type=armor_stand,tag=${DUMMY_TAG},tag=cave_roof,tag=cave_wall]`));
 });
@@ -117,4 +123,41 @@ test("buildLineOfSightCommands includes dimension clause and chunks conditions",
   assert.equal(cmds.length, 2);
   assert.ok(cmds[0].startsWith("execute in nether if block "));
   assert.ok(cmds[0].endsWith(" run testfor @a[c=1]"));
+});
+
+test("proximity text protocol helpers format mute tags, configs, and decode UTF-8 payloads", () => {
+  assert.equal(
+    buildDiscordMuteTagCommand('Al"ice', true),
+    'tag "Al\\"ice" add pvc_dc_muted',
+  );
+  assert.equal(
+    buildDiscordMuteTagCommand("Alice", false),
+    'tag "Alice" remove pvc_dc_muted',
+  );
+
+  const cfgCmd = buildProximityTextConfigCommand({
+    enabled: true,
+    muteOnly: true,
+    maxDistance: 18.4,
+    wallOcclusion: false,
+    showDistance: true,
+    showActionbar: true,
+    forwardDiscord: false,
+  });
+  assert.equal(
+    cfgCmd,
+    'scriptevent pvc:cfg {"en":1,"mo":1,"d":18,"wo":0,"sd":1,"ab":1,"fd":0}',
+  );
+
+  const b64 = Buffer.from(
+    JSON.stringify({ s: "Alice", r: ["Bob", "Carol"], m: "こんにちは！" }),
+    "utf8",
+  ).toString("base64url");
+  const statusMsg = `Showing 2 tracked objectives:\n#pvc_tx_7_${b64}: 7\n#pvc_tx_bad_!!!: 1`;
+  const parsed = parseProximityTextPayloads(statusMsg);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].seq, 7);
+  assert.equal(parsed[0].senderName, "Alice");
+  assert.deepEqual(parsed[0].recipientNames, ["Bob", "Carol"]);
+  assert.equal(parsed[0].message, "こんにちは！");
 });

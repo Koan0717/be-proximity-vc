@@ -352,6 +352,7 @@ export class ProximityMixer {
     let activeCount = 0;
     for (const speaker of this.speakers.values()) {
       const player = resolvePlayer(speaker.userId);
+      const isMcMuted = Boolean(player && mcMutedUniqueIds?.has(player.uniqueId));
       speaker.isUnderwater = player?.isUnderwater ?? false;
 
       if (!speaker.started && speaker.bufferedCount >= TARGET_PREBUFFER_FRAMES) {
@@ -359,11 +360,17 @@ export class ProximityMixer {
       }
 
       if (speaker.started && speaker.bufferedCount > 0) {
-        speaker.processedFrame.set(speaker.ring[speaker.readIdx]);
+        const frame = speaker.ring[speaker.readIdx];
         speaker.readIdx = (speaker.readIdx + 1) % RING_CAPACITY;
         speaker.bufferedCount--;
-        speaker.hasActiveAudio = true;
-        activeCount++;
+        if (isMcMuted) {
+          speaker.processedFrame.fill(0);
+          speaker.hasActiveAudio = false;
+        } else {
+          speaker.processedFrame.set(frame);
+          speaker.hasActiveAudio = true;
+          activeCount++;
+        }
       } else {
         if (speaker.bufferedCount === 0) {
           speaker.started = false;
@@ -434,14 +441,24 @@ export class ProximityMixer {
                 this.config.minDistance,
                 this.config.maxDistance,
               );
-              if (this.config.wallOcclusionEnabled) {
-                const key = makePairKey(listenerPlayer.uniqueId, dummy.uniqueId);
-                if (occludedPairs?.has(key)) {
-                  dummyOcclusion = "hard";
-                  targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
-                } else if (softOccludedPairs?.has(key)) {
-                  dummyOcclusion = "soft";
-                  targetGain *= SOFT_OCCLUSION_GAIN;
+              if (mcMutedUniqueIds?.has(listenerPlayer.uniqueId)) {
+                targetGain = 0;
+              } else {
+                const micVol = clamp(
+                  micVolumes?.get(listenerPlayer.uniqueId) ?? 1,
+                  0,
+                  2,
+                );
+                targetGain *= micVol;
+                if (this.config.wallOcclusionEnabled) {
+                  const key = makePairKey(listenerPlayer.uniqueId, dummy.uniqueId);
+                  if (occludedPairs?.has(key)) {
+                    dummyOcclusion = "hard";
+                    targetGain *= clamp(this.config.wallOcclusionGain, 0, 1);
+                  } else if (softOccludedPairs?.has(key)) {
+                    dummyOcclusion = "soft";
+                    targetGain *= SOFT_OCCLUSION_GAIN;
+                  }
                 }
               }
               const pan = computeStereoPan(
@@ -509,7 +526,13 @@ export class ProximityMixer {
         let speakerOcclusion: "clear" | "soft" | "hard" = "clear";
 
         if (isSelf && this.config.selfEchoDebug) {
-          targetGain = 1.0;
+          if (listenerPlayer && mcMutedUniqueIds?.has(listenerPlayer.uniqueId)) {
+            targetGain = 0;
+          } else {
+            targetGain = listenerPlayer
+              ? clamp(micVolumes?.get(listenerPlayer.uniqueId) ?? 1, 0, 2)
+              : 1.0;
+          }
           speakerInCave = listenerPlayer?.inCave ?? false;
         } else if (listenerPlayer) {
           const speakerPlayer = resolvePlayer(speaker.userId);

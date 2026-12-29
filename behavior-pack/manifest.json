@@ -2,9 +2,9 @@
   "format_version": 2,
   "header": {
     "name": "be-proximity-vc Behavior Pack",
-    "description": "高精度な壁遮蔽判定に加え、歯車のVC設定アイテム・マイクミュート/解除アイテム・ゲーム内音量調整UI（@minecraft/server-ui）、/vc item によるロック付き全員配布・欠損時の自動復旧を提供するビヘイビアパック。",
+    "description": "高精度な壁遮蔽・天然洞窟判定に加え、歯車のVC設定アイテム・ミュート/解除アイテム・ゲーム内音量調整UI・/vc item 配布＆自動復旧・ミュート専用近接テキスト（/t・設定画面）を提供するビヘイビアパック。",
     "uuid": "b9f4e2a1-6c3d-4b8e-9a1f-2d5c7e8f0a11",
-    "version": [1, 2, 0],
+    "version": [1, 3, 1],
     "min_engine_version": [1, 21, 100]
   },
   "modules": [
@@ -12,14 +12,14 @@
       "type": "script",
       "language": "javascript",
       "uuid": "c4a8d1f3-7e2b-4c9a-8f0d-3e6a1b5c9d22",
-      "version": [1, 2, 0],
+      "version": [1, 3, 1],
       "entry": "scripts/main.js"
     }
   ],
   "dependencies": [
     {
       "module_name": "@minecraft/server",
-      "version": "2.1.0"
+      "version": "2.13.0-beta"
     },
     {
       "module_name": "@minecraft/server-ui",

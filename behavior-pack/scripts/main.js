@@ -13,6 +13,12 @@ import { ActionFormData, ModalFormData } from "@minecraft/server-ui";
 const ACTIVE_TAG = "pvc_bp_active";
 const DUMMY_TAG = "be_pvc_dummy";
 const MUTED_TAG = "pvc_muted";
+const DISCORD_MUTED_TAG = "pvc_dc_muted";
+const CAVE_TAG = "pvc_cave";
+const PROXIMITY_TEXT_CFG_PROP = "pvc_text_cfg";
+const PROXIMITY_TEXT_OBJ = "pvc_ptx";
+const PROXIMITY_TEXT_COOLDOWN_MS = 1000;
+const PROXIMITY_TEXT_MAX_LEN = 140;
 const SLOT_PREFIX = "pvc_slot_";
 const BLOCKED_PREFIX = "pvc_blk_";
 const SOFT_PREFIX = "pvc_soft_";
@@ -44,6 +50,554 @@ let latestSlotByEntityId = new Map();
 const missingSettingsStrikes = new Map();
 const missingMicStrikes = new Map();
 const fullInvNotifyAt = new Map();
+const lastProximityTextAt = new Map();
+let proximityTextSeq = 0;
+let cavePollCounter = 0;
+
+const DEFAULT_PROXIMITY_TEXT_CONFIG = {
+  enabled: true,
+  muteOnly: true,
+  maxDistance: 24,
+  wallOcclusion: true,
+  showDistance: true,
+  showActionbar: false,
+  forwardDiscord: false,
+};
+
+function loadProximityTextConfig() {
+  try {
+    const raw = world.getDynamicProperty(PROXIMITY_TEXT_CFG_PROP);
+    if (typeof raw !== "string" || !raw) {
+      return { ...DEFAULT_PROXIMITY_TEXT_CONFIG };
+    }
+    const p = JSON.parse(raw);
+    return {
+      enabled: p.en !== undefined ? Boolean(p.en) : Boolean(p.enabled ?? true),
+      muteOnly: p.mo !== undefined ? Boolean(p.mo) : Boolean(p.muteOnly ?? true),
+      maxDistance: Math.max(
+        3,
+        Math.min(100, Number(p.d ?? p.maxDistance ?? 24) || 24),
+      ),
+      wallOcclusion:
+        p.wo !== undefined ? Boolean(p.wo) : Boolean(p.wallOcclusion ?? true),
+      showDistance:
+        p.sd !== undefined ? Boolean(p.sd) : Boolean(p.showDistance ?? true),
+      showActionbar:
+        p.ab !== undefined ? Boolean(p.ab) : Boolean(p.showActionbar ?? false),
+      forwardDiscord:
+        p.fd !== undefined ? Boolean(p.fd) : Boolean(p.forwardDiscord ?? false),
+    };
+  } catch {
+    return { ...DEFAULT_PROXIMITY_TEXT_CONFIG };
+  }
+}
+
+let proximityTextConfig = loadProximityTextConfig();
+
+function applyProximityTextConfigJson(jsonText) {
+  try {
+    const p = JSON.parse(String(jsonText ?? "").trim());
+    if (!p || typeof p !== "object") return false;
+    proximityTextConfig = {
+      enabled:
+        p.en !== undefined
+          ? Boolean(p.en)
+          : p.enabled !== undefined
+            ? Boolean(p.enabled)
+            : proximityTextConfig.enabled,
+      muteOnly:
+        p.mo !== undefined
+          ? Boolean(p.mo)
+          : p.muteOnly !== undefined
+            ? Boolean(p.muteOnly)
+            : proximityTextConfig.muteOnly,
+      maxDistance: Math.max(
+        3,
+        Math.min(
+          100,
+          Number(p.d ?? p.maxDistance ?? proximityTextConfig.maxDistance) || 24,
+        ),
+      ),
+      wallOcclusion:
+        p.wo !== undefined
+          ? Boolean(p.wo)
+          : p.wallOcclusion !== undefined
+            ? Boolean(p.wallOcclusion)
+            : proximityTextConfig.wallOcclusion,
+      showDistance:
+        p.sd !== undefined
+          ? Boolean(p.sd)
+          : p.showDistance !== undefined
+            ? Boolean(p.showDistance)
+            : proximityTextConfig.showDistance,
+      showActionbar:
+        p.ab !== undefined
+          ? Boolean(p.ab)
+          : p.showActionbar !== undefined
+            ? Boolean(p.showActionbar)
+            : proximityTextConfig.showActionbar,
+      forwardDiscord:
+        p.fd !== undefined
+          ? Boolean(p.fd)
+          : p.forwardDiscord !== undefined
+            ? Boolean(p.forwardDiscord)
+            : proximityTextConfig.forwardDiscord,
+    };
+    world.setDynamicProperty(
+      PROXIMITY_TEXT_CFG_PROP,
+      JSON.stringify(proximityTextConfig),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const B64_CHARS =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/** QuickJS 互換の純粋 JS UTF-8 -> Base64URL エンコーダ */
+function utf8ToBase64Url(str) {
+  const bytes = [];
+  for (let i = 0; i < str.length; i++) {
+    let code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        i += 1;
+      }
+    }
+    if (code < 0x80) {
+      bytes.push(code);
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (code < 0x10000) {
+      bytes.push(
+        0xe0 | (code >> 12),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
+    } else {
+      bytes.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
+    }
+  }
+
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    const triplet = (b0 << 16) | (b1 << 8) | b2;
+    out += B64_CHARS[(triplet >> 18) & 0x3f];
+    out += B64_CHARS[(triplet >> 12) & 0x3f];
+    if (has1) out += B64_CHARS[(triplet >> 6) & 0x3f];
+    if (has2) out += B64_CHARS[triplet & 0x3f];
+  }
+  return out;
+}
+
+function setProximityTextEnabled(enabled) {
+  proximityTextConfig = {
+    ...proximityTextConfig,
+    enabled: Boolean(enabled),
+  };
+  try {
+    world.setDynamicProperty(
+      PROXIMITY_TEXT_CFG_PROP,
+      JSON.stringify(proximityTextConfig),
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function isPlayerMutedForText(player) {
+  return player.hasTag(MUTED_TAG) || player.hasTag(DISCORD_MUTED_TAG);
+}
+
+function enqueueProximityTextForDiscord(senderName, recipientNames, message) {
+  if (!proximityTextConfig.forwardDiscord || recipientNames.length === 0) return;
+  try {
+    const obj = getOrCreateObjective(PROXIMITY_TEXT_OBJ);
+    const participants = obj.getParticipants();
+    if (participants.length > 8) {
+      for (let i = 0; i < participants.length - 8; i++) {
+        try {
+          obj.removeParticipant(participants[i]);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    proximityTextSeq += 1;
+    const payload = JSON.stringify({
+      s: senderName,
+      r: recipientNames,
+      m: message.slice(0, 100),
+    });
+    const token = `#pvc_tx_${proximityTextSeq}_${utf8ToBase64Url(payload)}`;
+    obj.setScore(token, proximityTextSeq);
+  } catch {
+    // ignore
+  }
+}
+
+function sendProximityText(sender, rawMessage) {
+  const cleanMsg = String(rawMessage ?? "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/§/g, "")
+    .trim()
+    .slice(0, PROXIMITY_TEXT_MAX_LEN);
+
+  if (!cleanMsg) {
+    sender.sendMessage({
+      rawtext: [{ text: "§e[近接テキスト] 送るメッセージを入力してください。" }],
+    });
+    return false;
+  }
+
+  if (!proximityTextConfig.enabled) {
+    sender.sendMessage({
+      rawtext: [
+        { text: "§e[近接テキスト] 現在オフになっています（アプリ設定で有効にできます）。" },
+      ],
+    });
+    return false;
+  }
+
+  if (proximityTextConfig.muteOnly && !isPlayerMutedForText(sender)) {
+    sender.sendMessage({
+      rawtext: [
+        {
+          text: "§e[近接テキスト] ミュート中（Discord またはマイクラ内）のみ送信できます。",
+        },
+      ],
+    });
+    return false;
+  }
+
+  const now = Date.now();
+  const lastAt = lastProximityTextAt.get(sender.id) ?? 0;
+  if (now - lastAt < PROXIMITY_TEXT_COOLDOWN_MS) {
+    sender.sendMessage({
+      rawtext: [{ text: "§e[近接テキスト] 少し待ってから送ってください。" }],
+    });
+    return false;
+  }
+  lastProximityTextAt.set(sender.id, now);
+
+  let senderHead;
+  try {
+    senderHead = sender.getHeadLocation();
+  } catch {
+    return false;
+  }
+
+  const maxDist = proximityTextConfig.maxDistance;
+  const recipients = [];
+  for (const target of world.getAllPlayers()) {
+    if (target.id === sender.id) continue;
+    if (target.dimension.id !== sender.dimension.id) continue;
+    let targetHead;
+    try {
+      targetHead = target.getHeadLocation();
+    } catch {
+      continue;
+    }
+    const dist = Math.hypot(
+      targetHead.x - senderHead.x,
+      targetHead.y - senderHead.y,
+      targetHead.z - senderHead.z,
+    );
+    if (dist > maxDist) continue;
+
+    let occlusion = "clear";
+    if (proximityTextConfig.wallOcclusion && dist >= 1) {
+      occlusion = classifyOcclusion(sender.dimension, senderHead, targetHead);
+      if (occlusion === "hard") continue;
+    }
+
+    recipients.push({ player: target, dist, occlusion });
+  }
+
+  for (const { player: target, dist, occlusion } of recipients) {
+    const ratio = dist / Math.max(1, maxDist);
+    const bodyColor =
+      occlusion === "soft" || ratio > 0.7 ? "§7" : ratio > 0.4 ? "§f" : "§f";
+    const prefix = proximityTextConfig.showDistance
+      ? `§b[近接 ${Math.round(dist)}m] §r`
+      : "§b[近接] §r";
+    const line = `${prefix}${sender.name}: ${bodyColor}${cleanMsg}`;
+    target.sendMessage({ rawtext: [{ text: line }] });
+    if (proximityTextConfig.showActionbar) {
+      showActionBar(target, line);
+    }
+  }
+
+  if (recipients.length > 0) {
+    const echo = `§b[近接 → ${recipients.length}人] §r${sender.name}: §f${cleanMsg}`;
+    sender.sendMessage({ rawtext: [{ text: echo }] });
+    enqueueProximityTextForDiscord(
+      sender.name,
+      recipients.map((x) => x.player.name),
+      cleanMsg,
+    );
+    return true;
+  }
+
+  // 1人テスト（防具立て）チェック
+  let dummyNote = "近くにプレイヤーがいません";
+  try {
+    const dummies = sender.dimension.getEntities({
+      type: "minecraft:armor_stand",
+      tags: [DUMMY_TAG],
+    });
+    if (dummies.length > 0) {
+      const dummyHead = dummies[0].getHeadLocation();
+      const dDist = Math.hypot(
+        dummyHead.x - senderHead.x,
+        dummyHead.y - senderHead.y,
+        dummyHead.z - senderHead.z,
+      );
+      if (dDist <= maxDist) {
+        const occ =
+          proximityTextConfig.wallOcclusion && dDist >= 1
+            ? classifyOcclusion(sender.dimension, senderHead, dummyHead)
+            : "clear";
+        dummyNote =
+          occ === "hard"
+            ? `防具立て ${Math.round(dDist)}m（壁で遮断）`
+            : `防具立て ${Math.round(dDist)}m（到達OK）`;
+      } else {
+        dummyNote = `防具立て ${Math.round(dDist)}m（範囲外）`;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  sender.sendMessage({
+    rawtext: [{ text: `§7[近接 → ${dummyNote}] §r${sender.name}: §f${cleanMsg}` }],
+  });
+  return true;
+}
+
+async function openProximityTextForm(player) {
+  if (!proximityTextConfig.enabled) {
+    showActionBar(player, "§e[近接テキスト] 現在オフになっています");
+    return;
+  }
+  if (proximityTextConfig.muteOnly && !isPlayerMutedForText(player)) {
+    showActionBar(
+      player,
+      "§e[近接テキスト] ミュート中のみ送信できます",
+    );
+    return;
+  }
+
+  const form = new ModalFormData()
+    .title(padCenterJa("近接テキスト送信"))
+    .textField(
+      `近くの人へ送るメッセージ (${Math.round(proximityTextConfig.maxDistance)}m以内)`,
+      "ここにメッセージを入力",
+      { defaultValue: "" },
+    );
+
+  const res = await form.show(player);
+  if (res.canceled) return;
+  const msg = String(res.formValues?.[0] ?? "");
+  sendProximityText(player, msg);
+}
+
+const NATURAL_CAVE_EXACT = new Set([
+  "stone",
+  "deepslate",
+  "tuff",
+  "granite",
+  "diorite",
+  "andesite",
+  "calcite",
+  "dripstone_block",
+  "pointed_dripstone",
+  "netherrack",
+  "basalt",
+  "blackstone",
+  "end_stone",
+  "amethyst_block",
+  "budding_amethyst",
+  "smooth_basalt",
+  "sculk",
+  "moss_block",
+]);
+
+const NATURAL_TERRAIN_EXTRA = new Set([
+  "dirt",
+  "coarse_dirt",
+  "rooted_dirt",
+  "grass_block",
+  "gravel",
+  "sand",
+  "red_sand",
+  "sandstone",
+  "red_sandstone",
+  "clay",
+  "snow",
+  "ice",
+  "packed_ice",
+  "blue_ice",
+  "soul_sand",
+  "soul_soil",
+  "magma",
+]);
+
+const BUILDING_SUBSTRINGS = [
+  "planks",
+  "log",
+  "wood",
+  "stripped_",
+  "cobblestone",
+  "brick",
+  "polished_",
+  "smooth_stone",
+  "stairs",
+  "slab",
+  "glass",
+  "concrete",
+  "wool",
+  "terracotta",
+  "quartz",
+  "bookshelf",
+  "door",
+  "trapdoor",
+  "carpet",
+  "bed",
+  "chest",
+  "barrel",
+  "crafting_table",
+  "furnace",
+  "smoker",
+  "blast_furnace",
+  "copper_block",
+  "cut_copper",
+  "iron_block",
+  "gold_block",
+  "diamond_block",
+  "emerald_block",
+];
+
+const CAVE_HORIZONTAL_DIRS = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
+];
+
+function isNaturalCaveBlock(id) {
+  return NATURAL_CAVE_EXACT.has(id) || id.endsWith("_ore");
+}
+
+function isNaturalTerrainBlock(id) {
+  return isNaturalCaveBlock(id) || NATURAL_TERRAIN_EXTRA.has(id);
+}
+
+function isBuildingBlock(id) {
+  for (const sub of BUILDING_SUBSTRINGS) {
+    if (id.includes(sub)) return true;
+  }
+  return false;
+}
+
+/**
+ * 天然の洞窟かどうかを判定する。
+ * 頭上 1〜16m の最初に当たった天井が天然岩かつ 2 ブロック以上の厚みがあり、
+ * 周囲 8 方向の壁に建築ブロックがほとんど無く天然岩が多い場合のみ true を返す。
+ */
+function classifyNaturalCave(entity) {
+  let head;
+  let dim;
+  try {
+    head = entity.getHeadLocation();
+    dim = entity.dimension;
+  } catch {
+    return false;
+  }
+
+  const bx = Math.floor(head.x);
+  const by = Math.floor(head.y);
+  const bz = Math.floor(head.z);
+
+  let roofY = null;
+  let roofId = "";
+  for (let dy = 1; dy <= 16; dy++) {
+    try {
+      const blk = dim.getBlock({ x: bx, y: by + dy, z: bz });
+      if (!blk || isPassableBlock(blk)) continue;
+      roofY = by + dy;
+      roofId = stripNamespace(blk.typeId);
+      break;
+    } catch {
+      return false;
+    }
+  }
+
+  if (roofY === null) return false;
+  if (isBuildingBlock(roofId) || !isNaturalCaveBlock(roofId)) return false;
+
+  // 屋根の厚み確認（1 枚屋根の焼き石ハウスを除外）
+  let thickTerrainCount = 0;
+  for (let t = 1; t <= 3; t++) {
+    try {
+      const above = dim.getBlock({ x: bx, y: roofY + t, z: bz });
+      if (!above || isPassableBlock(above)) continue;
+      if (isNaturalTerrainBlock(stripNamespace(above.typeId))) {
+        thickTerrainCount += 1;
+      }
+    } catch {
+      break;
+    }
+  }
+  if (thickTerrainCount < 2) return false;
+
+  // 水平 8 方向で天然岩と建築ブロックをカウント
+  let naturalHits = 0;
+  let buildingHits = 0;
+  for (const [dx, dz] of CAVE_HORIZONTAL_DIRS) {
+    for (let dist = 1; dist <= 14; dist++) {
+      try {
+        const blk = dim.getBlock({
+          x: bx + dx * dist,
+          y: by,
+          z: bz + dz * dist,
+        });
+        if (!blk || isPassableBlock(blk)) continue;
+        const id = stripNamespace(blk.typeId);
+        if (isBuildingBlock(id)) {
+          buildingHits += 1;
+        } else if (isNaturalCaveBlock(id)) {
+          naturalHits += 1;
+        }
+        break;
+      } catch {
+        break;
+      }
+    }
+  }
+
+  if (buildingHits >= 2) return false;
+  if (dim.id === "minecraft:nether" && buildingHits === 0) return true;
+  return naturalHits >= 3;
+}
 
 /**
  * Bedrock 日本語フォントの幅計算ズレで左に寄る見た目を補正するため、
@@ -453,6 +1007,20 @@ function updateWallOcclusionTags() {
     }
   }
 
+  // 約 1 秒ごと（4 tick サイクルに 1 回）に天然洞窟判定タグを更新
+  cavePollCounter = (cavePollCounter + 1) % 4;
+  if (cavePollCounter === 0) {
+    for (const { entity } of targets) {
+      const inCave = classifyNaturalCave(entity);
+      const hadTag = entity.hasTag(CAVE_TAG);
+      if (inCave && !hadTag) {
+        entity.addTag(CAVE_TAG);
+      } else if (!inCave && hadTag) {
+        entity.removeTag(CAVE_TAG);
+      }
+    }
+  }
+
   for (let i = 0; i < targets.length; i++) {
     const a = targets[i].entity;
     const dimA = a.dimension;
@@ -831,16 +1399,23 @@ async function openPlayerVolumeList(player) {
 
 async function openSettingsMenu(player) {
   const muted = player.hasTag(MUTED_TAG);
+  const textMuted = isPlayerMutedForText(player);
   const micPct = micVolumes.get(player.id) ?? 100;
+  const textBtnLabel = !proximityTextConfig.enabled
+    ? "近接テキスト (OFF)"
+    : proximityTextConfig.muteOnly && !textMuted
+      ? "近接テキストを送る (ミュート時)"
+      : "近接テキストを送る";
   const form = new ActionFormData()
     .title(padCenterJa("VC 設定"))
     .body(
-      `マイク状態: ${muted ? "§cミュート中§r" : "§aON§r"}\n` +
+      `マイク状態: ${textMuted ? "§cミュート中§r" : "§aON§r"}\n` +
         `自分のマイク音量: ${micPct}%%`,
     )
     .button(padCenterJa("自分のマイク音量"))
     .button(padCenterJa("プレイヤーごとの音量"))
     .button(padCenterJa(muted ? "マイクミュートを解除" : "マイクをミュートにする"))
+    .button(padCenterJa(textBtnLabel))
     .button(padCenterJa("音量設定をリセット (100%%)"));
 
   const res = await form.show(player);
@@ -857,6 +1432,9 @@ async function openSettingsMenu(player) {
       setPlayerMuted(player, !muted);
       break;
     case 3:
+      await openProximityTextForm(player);
+      break;
+    case 4:
       resetPlayerVolumeScores(player);
       showActionBar(player, "§b[VC] 音量設定をすべて 100% に戻しました");
       break;
@@ -871,6 +1449,8 @@ system.beforeEvents.startup.subscribe((ev) => {
   registry.registerEnum("pvc:vc_action", [
     "item",
     "item_off",
+    "text",
+    "text_off",
     "settings",
     "mute",
     "unmute",
@@ -908,6 +1488,44 @@ system.beforeEvents.startup.subscribe((ev) => {
         return {
           status: CustomCommandStatus.Success,
           message: "[VC] VCアイテムの自動復旧を停止しました。",
+        };
+      }
+
+      if (action === "text" && toggle !== "off") {
+        const sourcePlayer =
+          origin.sourceEntity?.typeId === "minecraft:player"
+            ? origin.sourceEntity
+            : origin.initiator?.typeId === "minecraft:player"
+              ? origin.initiator
+              : null;
+        system.run(() => {
+          setProximityTextEnabled(true);
+          if (sourcePlayer) {
+            showActionBar(sourcePlayer, "§a[VC] 近接テキストをONにしました");
+          }
+        });
+        return {
+          status: CustomCommandStatus.Success,
+          message: "[VC] 近接テキストをONにしました。",
+        };
+      }
+
+      if (action === "text_off" || (action === "text" && toggle === "off")) {
+        const sourcePlayer =
+          origin.sourceEntity?.typeId === "minecraft:player"
+            ? origin.sourceEntity
+            : origin.initiator?.typeId === "minecraft:player"
+              ? origin.initiator
+              : null;
+        system.run(() => {
+          setProximityTextEnabled(false);
+          if (sourcePlayer) {
+            showActionBar(sourcePlayer, "§e[VC] 近接テキストをOFFにしました");
+          }
+        });
+        return {
+          status: CustomCommandStatus.Success,
+          message: "[VC] 近接テキストをOFFにしました。",
         };
       }
 
@@ -955,7 +1573,58 @@ system.beforeEvents.startup.subscribe((ev) => {
       };
     },
   );
+
+  // ミュート専用・近接テキストコマンド (/t <文章>) - 全プレイヤー利用可能
+  registry.registerCommand(
+    {
+      name: "pvc:t",
+      description: "ミュート中に近くのプレイヤーだけへテキストメッセージを送ります。",
+      permissionLevel: CommandPermissionLevel.Any,
+      mandatoryParameters: [
+        { name: "message", type: CustomCommandParamType.String },
+      ],
+      optionalParameters: [
+        { name: "part2", type: CustomCommandParamType.String },
+        { name: "part3", type: CustomCommandParamType.String },
+        { name: "part4", type: CustomCommandParamType.String },
+      ],
+    },
+    (origin, message, part2, part3, part4) => {
+      const entity = origin.sourceEntity ?? origin.initiator;
+      if (!entity || entity.typeId !== "minecraft:player") {
+        return {
+          status: CustomCommandStatus.Failure,
+          message: "[近接テキスト] プレイヤーから実行してください。",
+        };
+      }
+      const fullMsg = [message, part2, part3, part4]
+        .filter((v) => typeof v === "string" && v.trim().length > 0)
+        .join(" ");
+      system.run(() => {
+        sendProximityText(entity, fullMsg);
+      });
+      return {
+        status: CustomCommandStatus.Success,
+      };
+    },
+  );
 });
+
+// 通常チャット連動（近接テキスト ON かつ対象プレイヤーなら全体チャットをキャンセルして近接配信、OFF なら通常の全体チャット）
+if (world.beforeEvents?.chatSend) {
+  world.beforeEvents.chatSend.subscribe((ev) => {
+    if (!proximityTextConfig.enabled) return;
+    const sender = ev.sender;
+    if (!sender) return;
+    if (proximityTextConfig.muteOnly && !isPlayerMutedForText(sender)) return;
+    const msg = String(ev.message ?? "").trim();
+    if (!msg) return;
+    ev.cancel = true;
+    system.run(() => {
+      sendProximityText(sender, msg);
+    });
+  });
+}
 
 // アイテム使用イベント（歯車設定・ミュート/解除切り替え）
 world.afterEvents.itemUse.subscribe((ev) => {
@@ -978,8 +1647,24 @@ world.afterEvents.itemUse.subscribe((ev) => {
   }
 });
 
-// コマンド起動 (/scriptevent pvc:item, pvc:item_off, pvc:settings, pvc:give, pvc:mute, pvc:unmute)
+// コマンド起動 (/scriptevent pvc:cfg, pvc:item, pvc:item_off, pvc:text_on, pvc:text_off, pvc:settings, pvc:give, pvc:mute, pvc:unmute)
 system.afterEvents.scriptEventReceive.subscribe((ev) => {
+  if (ev.id === "pvc:cfg") {
+    applyProximityTextConfigJson(ev.message);
+    return;
+  }
+  if (ev.id === "pvc:text_on") {
+    system.run(() => {
+      setProximityTextEnabled(true);
+    });
+    return;
+  }
+  if (ev.id === "pvc:text_off") {
+    system.run(() => {
+      setProximityTextEnabled(false);
+    });
+    return;
+  }
   if (ev.id === "pvc:item") {
     system.run(() => {
       distributeVcItemsToAllPlayers(true);
@@ -1040,6 +1725,7 @@ world.afterEvents.playerLeave.subscribe((ev) => {
   missingSettingsStrikes.delete(ev.playerId);
   missingMicStrikes.delete(ev.playerId);
   fullInvNotifyAt.delete(ev.playerId);
+  lastProximityTextAt.delete(ev.playerId);
 });
 
 system.runInterval(() => {

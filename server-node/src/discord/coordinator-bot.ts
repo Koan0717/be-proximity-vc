@@ -975,4 +975,47 @@ export class CoordinatorBot {
     });
     console.log(`[Coordinator] 枠解放: user=${userId} <- ${oldName}`);
   }
+
+  /**
+   * マイクラ内の近接テキストが届いた相手の個別 VC テキストチャットへ転送する。
+   */
+  async forwardProximityTextToDiscord(
+    senderName: string,
+    recipientNames: string[],
+    message: string,
+  ): Promise<void> {
+    if (!this.guild || this.stopped || recipientNames.length === 0) return;
+
+    const targetLower = new Set(recipientNames.map((n) => n.toLowerCase()));
+    const linkMap = this.linkStore.getLinkMap();
+    const channelIds = new Set<string>();
+    for (const [discordId, mcName] of linkMap.entries()) {
+      if (!targetLower.has(mcName.toLowerCase())) continue;
+      const slot = this.userToSlot.get(discordId);
+      if (slot && slot.channelId) {
+        channelIds.add(slot.channelId);
+      }
+    }
+    if (channelIds.size === 0) return;
+
+    const safeMessage = message.replace(/[\r\n]+/g, " ").trim().slice(0, 200);
+    if (!safeMessage) return;
+
+    const content = `💬 **[近接テキスト]** **${senderName}**: ${safeMessage}`;
+    for (const channelId of channelIds) {
+      await this.enqueueRest(async () => {
+        if (!this.guild) return;
+        const ch = this.guild.channels.cache.get(channelId);
+        if (!ch || !ch.isVoiceBased()) return;
+        try {
+          await ch.send({ content, allowedMentions: { parse: [] } });
+        } catch (err) {
+          console.warn(
+            "[Coordinator] 近接テキストの Discord 転送失敗:",
+            err instanceof Error ? err.message : err,
+          );
+        }
+      });
+    }
+  }
 }

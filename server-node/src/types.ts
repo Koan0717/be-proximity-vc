@@ -46,6 +46,13 @@ export interface MixerConfig {
   wallMuffleCutoffHz: number;
   dummySpeakerMode: boolean;
   dummyEchoDelayMs: number;
+  proximityTextEnabled: boolean;
+  proximityTextMuteOnly: boolean;
+  proximityTextMaxDistance: number;
+  proximityTextWallOcclusion: boolean;
+  proximityTextShowDistance: boolean;
+  proximityTextShowActionbar: boolean;
+  proximityTextForwardDiscord: boolean;
 }
 
 export interface RuntimeConfig extends MixerConfig {
@@ -71,6 +78,13 @@ export const DEFAULT_MIXER_CONFIG: MixerConfig = {
   wallMuffleCutoffHz: 600,
   dummySpeakerMode: false,
   dummyEchoDelayMs: 500,
+  proximityTextEnabled: true,
+  proximityTextMuteOnly: true,
+  proximityTextMaxDistance: 24,
+  proximityTextWallOcclusion: true,
+  proximityTextShowDistance: true,
+  proximityTextShowActionbar: false,
+  proximityTextForwardDiscord: false,
 };
 
 export interface VoiceMuteState {

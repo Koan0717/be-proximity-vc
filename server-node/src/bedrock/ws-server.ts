@@ -5,16 +5,20 @@ import { type DummySpeakerState, type PlayerState, makePairKey } from "../types.
 import {
   type BedrockCommandResponse,
   DUMMY_NAME,
+  type ProximityTextSyncPayload,
   buildActionbarCommand,
   buildCaveCommands,
   buildClearDummyCommands,
+  buildDiscordMuteTagCommand,
   buildLineOfSightCommands,
+  buildProximityTextConfigCommand,
   buildQueryDummyCommands,
   buildQueryTargetForPlayerCommand,
   buildSpawnDummyCommands,
   buildUnderwaterCommands,
   createCommandRequest,
   parseListPlayers,
+  parseProximityTextPayloads,
   parseQueryTargetDetails,
 } from "./protocol.js";
 
@@ -59,6 +63,7 @@ export interface BedrockWsBridgeOptions {
   wallOcclusionPollMs?: number;
   isWallOcclusionEnabled?: () => boolean;
   getMaxDistance?: () => number;
+  getProximityTextConfig?: () => ProximityTextSyncPayload;
   commandTimeoutMs?: number;
   probeDelayMs?: number;
   debug?: boolean;
@@ -92,6 +97,9 @@ export class BedrockWsBridge extends EventEmitter {
   private micVolumes = new Map<string, number>();
   private listenerVolumes = new Map<string, Map<string, number>>();
   private lastScorePollAt = 0;
+  private bpActive = false;
+  private lastSlotToUid = new Map<number, string>();
+  private lastProximityTextSeq = 0;
   private players: PlayerState[] = [];
   private dummy: DummySpeakerState | null = null;
 
@@ -115,6 +123,7 @@ export class BedrockWsBridge extends EventEmitter {
   private readonly wallOcclusionPollMs: number;
   private readonly isWallOcclusionEnabled: () => boolean;
   private readonly getMaxDistance: () => number;
+  private readonly getProximityTextConfig?: () => ProximityTextSyncPayload;
   private readonly commandTimeoutMs: number;
   private readonly probeDelayMs: number;
   private readonly debug: boolean;
@@ -129,6 +138,7 @@ export class BedrockWsBridge extends EventEmitter {
     this.wallOcclusionPollMs = options.wallOcclusionPollMs ?? 500;
     this.isWallOcclusionEnabled = options.isWallOcclusionEnabled ?? (() => true);
     this.getMaxDistance = options.getMaxDistance ?? (() => 24);
+    this.getProximityTextConfig = options.getProximityTextConfig;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 2000;
     this.probeDelayMs = options.probeDelayMs ?? 800;
     this.debug = options.debug ?? false;
@@ -395,10 +405,13 @@ export class BedrockWsBridge extends EventEmitter {
       const isExpectedEmptySelector =
         pending.commandLine.startsWith("testfor ") ||
         pending.commandLine.startsWith("tag @a remove ") ||
+        (pending.commandLine.startsWith("tag ") &&
+          pending.commandLine.includes(" remove ")) ||
         pending.commandLine.startsWith("tag @e[type=armor_stand") ||
         pending.commandLine.startsWith("kill @e[type=armor_stand") ||
         pending.commandLine.startsWith("querytarget @a[tag=") ||
         pending.commandLine.startsWith("querytarget @e[type=armor_stand") ||
+        pending.commandLine === "scoreboard players list" ||
         pending.commandLine.startsWith("scoreboard players list ") ||
         (pending.commandLine.startsWith("execute ") &&
           (pending.commandLine.includes(" if block ") ||
@@ -438,7 +451,11 @@ export class BedrockWsBridge extends EventEmitter {
       const body = await this.sendCommand("list");
       if (this.socket !== ws || !this.isConnected) return;
       const names = parseListPlayers(body);
+      this.lastProximityTextSeq = 0;
       this.emit("probe", { ok: true, players: names, body });
+      if (this.getProximityTextConfig) {
+        void this.syncProximityTextConfig(this.getProximityTextConfig());
+      }
       this.startPollingTimers();
     } catch (err) {
       if (this.socket !== ws) return;
@@ -565,6 +582,32 @@ export class BedrockWsBridge extends EventEmitter {
     if (!this.isConnected || this.caveBusy) return;
     this.caveBusy = true;
     try {
+      // Behavior Pack 有効時は高精度な天然洞窟判定タグ (pvc_cave) を優先使用
+      let useBpCave = this.bpActive;
+      if (!useBpCave) {
+        const bpBody = await this.sendCommand("querytarget @a[tag=pvc_bp_active]");
+        useBpCave = parseQueryTargetDetails(bpBody.details).length > 0;
+        this.bpActive = useBpCave;
+      }
+
+      if (useBpCave) {
+        const nextCaves = new Set<string>();
+        const cavePlayersBody = await this.sendCommand("querytarget @a[tag=pvc_cave]");
+        for (const e of parseQueryTargetDetails(cavePlayersBody.details)) {
+          nextCaves.add(e.uniqueId);
+        }
+        if (this.dummy) {
+          const caveDummyBody = await this.sendCommand(
+            `querytarget @e[type=armor_stand,tag=be_pvc_dummy,tag=pvc_cave]`,
+          );
+          for (const e of parseQueryTargetDetails(caveDummyBody.details)) {
+            nextCaves.add(e.uniqueId);
+          }
+        }
+        this.caveUniqueIds = nextCaves;
+        return;
+      }
+
       const commands = buildCaveCommands();
       const len = commands.length;
       const results: Record<string, unknown>[] = [];
@@ -580,7 +623,7 @@ export class BedrockWsBridge extends EventEmitter {
       const nextCaves = new Set<string>();
       for (const e of enclosedPlayers) nextCaves.add(e.uniqueId);
       for (const e of enclosedDummies) nextCaves.add(e.uniqueId);
-      // 天井あり + 地下深部 (y < 48) またはネザー (dimension === 1) は広大な空洞でも洞窟扱い
+      // 天然岩の厚みある天井あり + 地下深部 (y < 48) またはネザー (dimension === 1) は洞窟扱い
       for (const e of [...roofPlayers, ...roofDummies]) {
         if (e.dimension === 1 || (e.dimension === 0 && e.position.y < 48)) {
           nextCaves.add(e.uniqueId);
@@ -600,7 +643,12 @@ export class BedrockWsBridge extends EventEmitter {
   } | null> {
     const bpPlayersBody = await this.sendCommand("querytarget @a[tag=pvc_bp_active]");
     const bpPlayers = parseQueryTargetDetails(bpPlayersBody.details);
-    if (bpPlayers.length === 0) return null;
+    if (bpPlayers.length === 0) {
+      this.bpActive = false;
+      await this.pollInGameControls(this.lastSlotToUid);
+      return null;
+    }
+    this.bpActive = true;
 
     const slotToUid = new Map<number, string>();
     const maxSlot = Math.max(bpPlayers.length + (this.dummy ? 1 : 0), 8);
@@ -654,6 +702,7 @@ export class BedrockWsBridge extends EventEmitter {
         }
       }
     }
+    this.lastSlotToUid = slotToUid;
     await this.pollInGameControls(slotToUid);
     return { hard, soft };
   }
@@ -699,6 +748,51 @@ export class BedrockWsBridge extends EventEmitter {
     }
     this.micVolumes = nextMic;
     this.listenerVolumes = nextListener;
+    await this.pollProximityTextOutbox();
+  }
+
+  async syncDiscordMuteTag(playerName: string, muted: boolean): Promise<void> {
+    if (!this.isConnected) return;
+    await this.sendCommand(buildDiscordMuteTagCommand(playerName, muted));
+  }
+
+  async syncProximityTextConfig(cfg?: ProximityTextSyncPayload): Promise<void> {
+    if (!this.isConnected) return;
+    const payload = cfg ?? this.getProximityTextConfig?.();
+    if (!payload) return;
+    try {
+      await this.sendCommand(buildProximityTextConfigCommand(payload));
+    } catch {
+      // 次回の設定更新または再接続時に同期
+    }
+  }
+
+  private async pollProximityTextOutbox(): Promise<void> {
+    if (!this.isConnected) return;
+    const cfg = this.getProximityTextConfig?.();
+    if (!cfg?.forwardDiscord) return;
+    try {
+      const body = await this.sendCommand("scoreboard players list");
+      const statusMsg =
+        typeof body.statusMessage === "string" ? body.statusMessage : "";
+      if (!statusMsg.includes("#pvc_tx_")) return;
+      const items = parseProximityTextPayloads(statusMsg);
+      for (const item of items) {
+        if (item.seq > this.lastProximityTextSeq) {
+          this.lastProximityTextSeq = item.seq;
+          this.emit("proximityText", item);
+        }
+        try {
+          await this.sendCommand(
+            `scoreboard players reset "${item.rawToken}" pvc_ptx`,
+          );
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    } catch {
+      // ignore polling error
+    }
   }
 
   private async pollWallOcclusion(): Promise<void> {
@@ -706,6 +800,15 @@ export class BedrockWsBridge extends EventEmitter {
     if (!this.isWallOcclusionEnabled()) {
       this.occludedPairs.clear();
       this.softOccludedPairs.clear();
+      this.wallOcclusionBusy = true;
+      try {
+        // 壁遮蔽 OFF 時もマイクラ内ミュート・音量スコアボードは常に同期する
+        await this.pollInGameControls(this.lastSlotToUid);
+      } catch {
+        // 切断・タイムアウト時は次周期で再試行
+      } finally {
+        this.wallOcclusionBusy = false;
+      }
       return;
     }
 

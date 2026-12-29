@@ -162,6 +162,13 @@ class MixerConfig {
     this.dummySpeakerMode = false,
     this.dummyEchoDelayMs = 500,
     this.selfEchoDebug = false,
+    this.proximityTextEnabled = true,
+    this.proximityTextMuteOnly = true,
+    this.proximityTextMaxDistance = 24,
+    this.proximityTextWallOcclusion = true,
+    this.proximityTextShowDistance = true,
+    this.proximityTextShowActionbar = false,
+    this.proximityTextForwardDiscord = false,
   });
 
   final double minDistance;
@@ -182,6 +189,13 @@ class MixerConfig {
   final bool dummySpeakerMode;
   final double dummyEchoDelayMs;
   final bool selfEchoDebug;
+  final bool proximityTextEnabled;
+  final bool proximityTextMuteOnly;
+  final double proximityTextMaxDistance;
+  final bool proximityTextWallOcclusion;
+  final bool proximityTextShowDistance;
+  final bool proximityTextShowActionbar;
+  final bool proximityTextForwardDiscord;
 
   MixerConfig copyWith({
     double? minDistance,
@@ -249,6 +263,14 @@ class MixerConfig {
       dummySpeakerMode: json['dummySpeakerMode'] == true,
       dummyEchoDelayMs: (json['dummyEchoDelayMs'] as num?)?.toDouble() ?? 500,
       selfEchoDebug: json['selfEchoDebug'] == true,
+      proximityTextEnabled: json['proximityTextEnabled'] != false,
+      proximityTextMuteOnly: json['proximityTextMuteOnly'] != false,
+      proximityTextMaxDistance:
+          (json['proximityTextMaxDistance'] as num?)?.toDouble() ?? 24,
+      proximityTextWallOcclusion: json['proximityTextWallOcclusion'] != false,
+      proximityTextShowDistance: json['proximityTextShowDistance'] != false,
+      proximityTextShowActionbar: json['proximityTextShowActionbar'] == true,
+      proximityTextForwardDiscord: json['proximityTextForwardDiscord'] == true,
     );
   }
 }
