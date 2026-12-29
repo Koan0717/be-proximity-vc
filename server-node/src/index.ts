@@ -25,6 +25,18 @@ async function main(): Promise<void> {
     debug: config.mcDebug,
     isWallOcclusionEnabled: () => mixerRef?.getConfig().wallOcclusionEnabled ?? true,
     getMaxDistance: () => mixerRef?.getConfig().maxDistance ?? 24,
+    getProximityTextConfig: () => {
+      const c = mixerRef?.getConfig();
+      return {
+        enabled: c?.proximityTextEnabled ?? true,
+        muteOnly: c?.proximityTextMuteOnly ?? true,
+        maxDistance: c?.proximityTextMaxDistance ?? 24,
+        wallOcclusion: c?.proximityTextWallOcclusion ?? true,
+        showDistance: c?.proximityTextShowDistance ?? true,
+        showActionbar: c?.proximityTextShowActionbar ?? false,
+        forwardDiscord: c?.proximityTextForwardDiscord ?? false,
+      };
+    },
   });
   const muteSync = new MuteSyncManager(bedrock, linkStore);
   const mixer = new ProximityMixer(() => ({
@@ -96,7 +108,13 @@ async function main(): Promise<void> {
     port: config.apiPort,
     authToken: config.apiAuthToken,
     getSnapshot,
-    updateConfig: (patch) => mixer.updateConfig(patch),
+    updateConfig: (patch) => {
+      const updated = mixer.updateConfig(patch);
+      if (Object.keys(patch).some((k) => k.startsWith("proximityText"))) {
+        void bedrock.syncProximityTextConfig();
+      }
+      return updated;
+    },
     setLink: async (discordId, mcName) => {
       await linkStore.setLink(discordId, mcName);
       void coordinator.onUserLinked(discordId, mcName);
@@ -121,10 +139,21 @@ async function main(): Promise<void> {
       console.log(
         `[MC] 疎通OK (${res.players?.join(", ") || "プレイヤーなし"})`,
       );
+      void muteSync.syncAllMuteTags();
     } else {
       console.error(`[MC] 疎通NG: ${res.error}`);
     }
   });
+  bedrock.on(
+    "proximityText",
+    (item: { senderName: string; recipientNames: string[]; message: string }) => {
+      void coordinator.forwardProximityTextToDiscord(
+        item.senderName,
+        item.recipientNames,
+        item.message,
+      );
+    },
+  );
   const prevUnderwater = new Map<string, boolean>();
   const prevCave = new Map<string, boolean>();
   bedrock.on("players", (players) => {

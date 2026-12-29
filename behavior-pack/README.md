@@ -14,7 +14,8 @@ Script API (JavaScript) を使って以下を提供するビヘイビアパッ�
 
 ## 対応バージョン
 
-- Minecraft 統合版（Bedrock Edition）**`1.21.100` 以降**（`@minecraft/server` `2.1.0` / `@minecraft/server-ui` `2.0.0`）
+- Minecraft 統合版（Bedrock Edition）**`1.26.71`** 向け（`@minecraft/server` `2.13.0-beta` / `@minecraft/server-ui` `2.0.0`）
+- ワールド設定 →「実験」で **「ベータ API」を ON** にしてください（通常チャット欄をそのまま近接テキストに切り替える機能に必要です）。
 
 ## 使い方
 
@@ -23,12 +24,19 @@ Script API (JavaScript) を使って以下を提供するビヘイビアパッ�
 3. ゲーム内で以下のコマンドが使えます（カスタムコマンドは管理者 / OP のみ実行可能）：
    - `/vc item`（または `/pvc:vc item`）— 全プレイヤーに **VC設定・ミュートアイテム** を配布し、自動復旧を有効にする（すでに持っている人には重複配布しません）
    - `/vc item off`（または `/vc item_off`）— 自動復旧を停止する
+   - `/vc text on` / `/vc text off`（または `/vc text_off`）— 近接テキスト機能の ON / OFF を切り替える
    - `/vc settings` — VC設定画面を直接開く
    - `/vc mute` / `/vc unmute` — マイクミュートを切り替え
+   - `/t <文章>`（全プレイヤー利用可能）— ミュート中（Discord またはマイクラ内）に、近くのプレイヤーだけへ近接テキストを送信（VC 設定画面の「近接テキストを送る」からも送信可能。スペース入りは `"` で囲んでも可）
+
+   ※ 近接テキストが **ON** の間は、対象のプレイヤー（初期設定ではミュート中の人）が **通常のチャット欄にそのまま入力して送信するだけ** で全体チャットには流れず近接テキストとして配信されます。**OFF** にすると通常の全体チャットに戻ります（ON/OFF は `/vc text on` / `/vc text off` またはアプリ「音声設定」タブから変更可能）。
+   ※ 環境によっては通常チャット横取り（`chatSend`）にワールド設定の **「ベータ API」** 有効化が必要になる場合があります。無効な環境でも `/t <文章>` と VC 設定画面からは利用できます。
+   ※ 近接テキストの ON/OFF・ミュート中のみ制限・届く距離・壁越し遮断・距離表示・アクションバー表示・Discord 個別 VC 転送は、Flutter アプリ「音声設定」タブからリアルタイムに変更できます。
 
    互換用の `/scriptevent` コマンドも利用できます：
    - `/scriptevent pvc:item` — 全員へ配布＆自動復旧 ON
    - `/scriptevent pvc:item_off` — 自動復旧 OFF
+   - `/scriptevent pvc:text_on` / `/scriptevent pvc:text_off` — 近接テキスト ON / OFF
    - `/scriptevent pvc:give` — 実行者本人に不足分のロック付きアイテムを付与
    - `/scriptevent pvc:settings` / `/scriptevent pvc:mute` / `/scriptevent pvc:unmute`
 

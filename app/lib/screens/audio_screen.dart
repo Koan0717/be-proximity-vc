@@ -19,6 +19,7 @@ class _AudioScreenState extends State<AudioScreen> {
   double? _wallGain;
   double? _wallCutoffHz;
   double? _dummyDelayMs;
+  double? _proximityTextDist;
 
   @override
   Widget build(BuildContext context) {
@@ -35,6 +36,7 @@ class _AudioScreenState extends State<AudioScreen> {
     final wallGain = _wallGain ?? cfg?.wallOcclusionGain ?? 0;
     final wallCutoff = _wallCutoffHz ?? cfg?.wallMuffleCutoffHz ?? 600;
     final dummyDelay = _dummyDelayMs ?? cfg?.dummyEchoDelayMs ?? 500;
+    final ptxDist = _proximityTextDist ?? cfg?.proximityTextMaxDistance ?? 24;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -372,6 +374,129 @@ class _AudioScreenState extends State<AudioScreen> {
                   value: cfg?.selfEchoDebug ?? false,
                   onChanged: enabled
                       ? (v) => c.updateMixerConfig({'selfEchoDebug': v})
+                      : null,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '近接テキスト設定（ミュート参加者向け）',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('近接テキストを有効にする'),
+                  subtitle: const Text('マイクラ内の /t や VC 設定画面から近くの人だけに送信できます'),
+                  value: cfg?.proximityTextEnabled ?? true,
+                  onChanged: enabled
+                      ? (v) => c.updateMixerConfig({'proximityTextEnabled': v})
+                      : null,
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('ミュート中のみ送信を許可する'),
+                  subtitle: const Text('Discord またはマイクラ内でミュート中の人だけ送信可能にします'),
+                  value: cfg?.proximityTextMuteOnly ?? true,
+                  onChanged: enabled
+                      ? (v) => c.updateMixerConfig({'proximityTextMuteOnly': v})
+                      : null,
+                ),
+                const SizedBox(height: 4),
+                Text('届く距離: ${ptxDist.toStringAsFixed(0)} m'),
+                Slider(
+                  value: ptxDist.clamp(3, 60),
+                  min: 3,
+                  max: 60,
+                  divisions: 57,
+                  label: '${ptxDist.toStringAsFixed(0)}m',
+                  onChanged: enabled
+                      ? (v) => setState(() => _proximityTextDist = v)
+                      : null,
+                  onChangeEnd: enabled
+                      ? (v) async {
+                          setState(() => _proximityTextDist = null);
+                          await c.updateMixerConfig({
+                            'proximityTextMaxDistance': v,
+                          });
+                        }
+                      : null,
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ActionChip(
+                      label: const Text('近め (12m)'),
+                      onPressed: enabled
+                          ? () => c.updateMixerConfig(
+                                {'proximityTextMaxDistance': 12},
+                              )
+                          : null,
+                    ),
+                    ActionChip(
+                      label: const Text('標準 (24m)'),
+                      onPressed: enabled
+                          ? () => c.updateMixerConfig(
+                                {'proximityTextMaxDistance': 24},
+                              )
+                          : null,
+                    ),
+                    ActionChip(
+                      label: const Text('広め (40m)'),
+                      onPressed: enabled
+                          ? () => c.updateMixerConfig(
+                                {'proximityTextMaxDistance': 40},
+                              )
+                          : null,
+                    ),
+                  ],
+                ),
+                const Divider(),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('壁越しを遮断する'),
+                  subtitle: const Text('壁で完全に遮られた相手には届かないようにします'),
+                  value: cfg?.proximityTextWallOcclusion ?? true,
+                  onChanged: enabled
+                      ? (v) =>
+                          c.updateMixerConfig({'proximityTextWallOcclusion': v})
+                      : null,
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('メッセージに距離 (m) を表示する'),
+                  value: cfg?.proximityTextShowDistance ?? true,
+                  onChanged: enabled
+                      ? (v) =>
+                          c.updateMixerConfig({'proximityTextShowDistance': v})
+                      : null,
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('画面下（アクションバー）にも表示する'),
+                  subtitle: const Text('チャット欄に加えて画面下にも通知を出します'),
+                  value: cfg?.proximityTextShowActionbar ?? false,
+                  onChanged: enabled
+                      ? (v) =>
+                          c.updateMixerConfig({'proximityTextShowActionbar': v})
+                      : null,
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('近くの相手の Discord 個別 VC にも転送する'),
+                  subtitle: const Text('届いた相手の個別 VC テキストチャットにも表示します'),
+                  value: cfg?.proximityTextForwardDiscord ?? false,
+                  onChanged: enabled
+                      ? (v) => c.updateMixerConfig(
+                            {'proximityTextForwardDiscord': v},
+                          )
                       : null,
                 ),
               ],

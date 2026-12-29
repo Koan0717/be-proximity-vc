@@ -53,6 +53,7 @@ export class MuteSyncManager {
     if (!this.isPlayerOnline(mcName)) return;
 
     try {
+      await this.bridge.syncDiscordMuteTag(mcName, isMuted);
       if (isMuted && !wasMuted) {
         await this.bridge.sendMuteActionbar(mcName, "🔇 MUTED");
       } else if (!isMuted && wasMuted) {
@@ -60,6 +61,20 @@ export class MuteSyncManager {
       }
     } catch {
       // 次周期で再試行する
+    }
+  }
+
+  async syncAllMuteTags(): Promise<void> {
+    if (!this.bridge.isConnected) return;
+    for (const [userId, state] of this.states.entries()) {
+      const mcName = this.linkStore.getMcName(userId);
+      if (!mcName || !this.isPlayerOnline(mcName)) continue;
+      const isMuted = state.selfMute || state.serverMute;
+      try {
+        await this.bridge.syncDiscordMuteTag(mcName, isMuted);
+      } catch {
+        // 切断時はスキップ
+      }
     }
   }
 
@@ -71,11 +86,14 @@ export class MuteSyncManager {
   private async resendMutedActionbars(): Promise<void> {
     if (!this.bridge.isConnected) return;
     for (const [userId, state] of this.states.entries()) {
-      if (!state.selfMute && !state.serverMute) continue;
       const mcName = this.linkStore.getMcName(userId);
       if (!mcName || !this.isPlayerOnline(mcName)) continue;
+      const isMuted = state.selfMute || state.serverMute;
       try {
-        await this.bridge.sendMuteActionbar(mcName, "🔇 MUTED");
+        await this.bridge.syncDiscordMuteTag(mcName, isMuted);
+        if (isMuted) {
+          await this.bridge.sendMuteActionbar(mcName, "🔇 MUTED");
+        }
       } catch {
         // 切断時はスキップ
       }

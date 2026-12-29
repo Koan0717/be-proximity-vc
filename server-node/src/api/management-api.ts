@@ -61,7 +61,8 @@ function validateConfigPatch(
       | "caveReverbWet"
       | "wallOcclusionGain"
       | "wallMuffleCutoffHz"
-      | "dummyEchoDelayMs",
+      | "dummyEchoDelayMs"
+      | "proximityTextMaxDistance",
     min: number,
     max: number,
   ): string | null => {
@@ -83,7 +84,13 @@ function validateConfigPatch(
       | "forceCaveReverb"
       | "wallOcclusionEnabled"
       | "wallMuffleEnabled"
-      | "dummySpeakerMode",
+      | "dummySpeakerMode"
+      | "proximityTextEnabled"
+      | "proximityTextMuteOnly"
+      | "proximityTextWallOcclusion"
+      | "proximityTextShowDistance"
+      | "proximityTextShowActionbar"
+      | "proximityTextForwardDiscord",
   ): string | null => {
     if (!(key in body)) return null;
     if (typeof body[key] !== "boolean") {
@@ -107,11 +114,18 @@ function validateConfigPatch(
     numField("wallOcclusionGain", 0, 1),
     numField("wallMuffleCutoffHz", 200, 4000),
     numField("dummyEchoDelayMs", 40, 1000),
+    numField("proximityTextMaxDistance", 3, 100),
     boolField("selfEchoDebug"),
     boolField("forceCaveReverb"),
     boolField("wallOcclusionEnabled"),
     boolField("wallMuffleEnabled"),
     boolField("dummySpeakerMode"),
+    boolField("proximityTextEnabled"),
+    boolField("proximityTextMuteOnly"),
+    boolField("proximityTextWallOcclusion"),
+    boolField("proximityTextShowDistance"),
+    boolField("proximityTextShowActionbar"),
+    boolField("proximityTextForwardDiscord"),
   ];
   for (const err of checks) {
     if (err) return { ok: false, error: err };

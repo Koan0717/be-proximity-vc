@@ -85,6 +85,32 @@ test("ManagementApiServer enforces auth, validates config, and manages links", a
     assert.equal(config.maxDistance, 30);
     assert.equal(config.underwaterCutoffHz, 750);
 
+    // 近接テキスト設定の正常更新 & 範囲外バリデーション
+    const okPtx = await fetch(`${base}/api/config`, {
+      method: "PATCH",
+      headers: authHeaders,
+      body: JSON.stringify({
+        proximityTextEnabled: true,
+        proximityTextMuteOnly: false,
+        proximityTextMaxDistance: 32,
+        proximityTextWallOcclusion: false,
+        proximityTextShowDistance: false,
+        proximityTextShowActionbar: true,
+        proximityTextForwardDiscord: true,
+      }),
+    });
+    assert.equal(okPtx.status, 200);
+    assert.equal(config.proximityTextMaxDistance, 32);
+    assert.equal(config.proximityTextMuteOnly, false);
+    assert.equal(config.proximityTextForwardDiscord, true);
+
+    const badPtx = await fetch(`${base}/api/config`, {
+      method: "PATCH",
+      headers: authHeaders,
+      body: JSON.stringify({ proximityTextMaxDistance: 1 }),
+    });
+    assert.equal(badPtx.status, 400);
+
     // links 追加・削除
     const putLink = await fetch(`${base}/api/links/12345`, {
       method: "PUT",

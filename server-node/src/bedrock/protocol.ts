@@ -35,6 +35,25 @@ export interface QueryTargetEntry {
 export const BEDROCK_COMMAND_VERSION = 42;
 export const DUMMY_TAG = "be_pvc_dummy";
 export const DUMMY_NAME = "VC_TEST";
+export const DISCORD_MUTED_TAG = "pvc_dc_muted";
+
+export interface ProximityTextSyncPayload {
+  enabled: boolean;
+  muteOnly: boolean;
+  maxDistance: number;
+  wallOcclusion: boolean;
+  showDistance: boolean;
+  showActionbar: boolean;
+  forwardDiscord: boolean;
+}
+
+export interface ProximityTextOutboxItem {
+  rawToken: string;
+  seq: number;
+  senderName: string;
+  recipientNames: string[];
+  message: string;
+}
 
 export function createCommandRequest(
   commandLine: string,
@@ -163,23 +182,36 @@ export function buildUnderwaterCommands(): string[] {
   ];
 }
 
+const CAVE_ROOF_ROCKS = [
+  "stone",
+  "deepslate",
+  "tuff",
+  "netherrack",
+  "blackstone",
+];
+const CAVE_WALL_ROCKS = ["stone", "deepslate", "netherrack", "blackstone"];
+
 /**
- * 洞窟判定（天井＋左右または前後の壁、または低高度＋天井）を 1 Hz 程度で実行する。
+ * 洞窟判定（天然岩の厚みのある天井＋天然岩の左右/前後の壁）を 1 Hz 程度で実行する。
+ * 木材・丸石・レンガ等の家や、1 枚屋根の石ハウスを誤判定しないよう天然岩と屋根厚みを確認する。
  * 最後の 4 つの querytarget の応答を使ってプレイヤー・防具立てそれぞれの洞窟状態を判定する。
  */
 export function buildCaveCommands(): string[] {
   const dummySel = `@e[type=armor_stand,tag=${DUMMY_TAG}]`;
-  const roofChecks = (sel: string) => [
-    `execute as ${sel} at @s unless block ~ ~3 ~ air run tag @s add cave_roof`,
-    `execute as ${sel} at @s unless block ~ ~7 ~ air run tag @s add cave_roof`,
-    `execute as ${sel} at @s unless block ~ ~13 ~ air run tag @s add cave_roof`,
-  ];
-  const wallChecks = (sel: string) => [
-    `execute as ${sel} at @s unless block ~4 ~1 ~ air unless block ~-4 ~1 ~ air run tag @s add cave_wall`,
-    `execute as ${sel} at @s unless block ~ ~1 ~4 air unless block ~ ~1 ~-4 air run tag @s add cave_wall`,
-    `execute as ${sel} at @s unless block ~8 ~2 ~ air unless block ~-8 ~2 ~ air run tag @s add cave_wall`,
-    `execute as ${sel} at @s unless block ~ ~2 ~8 air unless block ~ ~2 ~-8 air run tag @s add cave_wall`,
-  ];
+  const roofChecks = (sel: string) =>
+    [3, 7, 13].flatMap((h) =>
+      CAVE_ROOF_ROCKS.map(
+        (rock) =>
+          `execute as ${sel} at @s if block ~ ~${h} ~ ${rock} unless block ~ ~${h + 1} ~ air run tag @s add cave_roof`,
+      ),
+    );
+  const wallChecks = (sel: string) =>
+    CAVE_WALL_ROCKS.flatMap((rock) => [
+      `execute as ${sel} at @s if block ~4 ~1 ~ ${rock} if block ~-4 ~1 ~ ${rock} run tag @s add cave_wall`,
+      `execute as ${sel} at @s if block ~ ~1 ~4 ${rock} if block ~ ~1 ~-4 ${rock} run tag @s add cave_wall`,
+      `execute as ${sel} at @s if block ~8 ~2 ~ ${rock} if block ~-8 ~2 ~ ${rock} run tag @s add cave_wall`,
+      `execute as ${sel} at @s if block ~ ~2 ~8 ${rock} if block ~ ~2 ~-8 ${rock} run tag @s add cave_wall`,
+    ]);
   return [
     "tag @a remove cave_roof",
     "tag @a remove cave_wall",
@@ -224,6 +256,82 @@ export function buildActionbarCommand(playerName: string, text: string): string 
   const safeName = escapeSelectorString(playerName);
   const safeText = text.replace(/[\r\n]+/g, " ").trim();
   return `title "${safeName}" actionbar ${safeText}`;
+}
+
+export function buildDiscordMuteTagCommand(
+  playerName: string,
+  muted: boolean,
+): string {
+  const safeName = escapeSelectorString(playerName);
+  return `tag "${safeName}" ${muted ? "add" : "remove"} ${DISCORD_MUTED_TAG}`;
+}
+
+export function buildProximityTextConfigCommand(
+  cfg: ProximityTextSyncPayload,
+): string {
+  const compact = {
+    en: cfg.enabled ? 1 : 0,
+    mo: cfg.muteOnly ? 1 : 0,
+    d: Math.round(cfg.maxDistance),
+    wo: cfg.wallOcclusion ? 1 : 0,
+    sd: cfg.showDistance ? 1 : 0,
+    ab: cfg.showActionbar ? 1 : 0,
+    fd: cfg.forwardDiscord ? 1 : 0,
+  };
+  return `scriptevent pvc:cfg ${JSON.stringify(compact)}`;
+}
+
+/**
+ * scoreboard players list の出力から BP が積んだ近接テキスト送信キューを取り出す。
+ */
+export function parseProximityTextPayloads(
+  statusMessage: string,
+): ProximityTextOutboxItem[] {
+  const items: ProximityTextOutboxItem[] = [];
+  const re = /#(pvc_tx_(\d+)_([A-Za-z0-9_-]+))/g;
+  const seen = new Set<string>();
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(statusMessage)) !== null) {
+    const rawToken = `#${match[1]}`;
+    if (seen.has(rawToken)) continue;
+    seen.add(rawToken);
+    const seq = Number(match[2]);
+    if (!Number.isInteger(seq) || seq <= 0) continue;
+    try {
+      const b64 = match[3].replace(/-/g, "+").replace(/_/g, "/");
+      const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+      const json = Buffer.from(padded, "base64").toString("utf8");
+      const parsed = JSON.parse(json) as {
+        s?: unknown;
+        r?: unknown;
+        m?: unknown;
+      };
+      if (
+        typeof parsed.s !== "string" ||
+        typeof parsed.m !== "string" ||
+        !Array.isArray(parsed.r)
+      ) {
+        continue;
+      }
+      const recipientNames = parsed.r
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map((v) => v.trim());
+      if (!parsed.s.trim() || !parsed.m.trim() || recipientNames.length === 0) {
+        continue;
+      }
+      items.push({
+        rawToken,
+        seq,
+        senderName: parsed.s.trim(),
+        recipientNames,
+        message: parsed.m,
+      });
+    } catch {
+      // 不正なエントリはスキップ
+    }
+  }
+  items.sort((a, b) => a.seq - b.seq);
+  return items;
 }
 
 /**
