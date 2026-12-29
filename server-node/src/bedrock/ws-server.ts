@@ -541,6 +541,51 @@ export class BedrockWsBridge extends EventEmitter {
     }
   }
 
+  private async pollWallOcclusionFromBehaviorPack(): Promise<Set<string> | null> {
+    const bpPlayersBody = await this.sendCommand("querytarget @a[tag=pvc_bp_active]");
+    const bpPlayers = parseQueryTargetDetails(bpPlayersBody.details);
+    if (bpPlayers.length === 0) return null;
+
+    const slotToUid = new Map<number, string>();
+    const maxSlot = Math.max(bpPlayers.length + (this.dummy ? 1 : 0), 8);
+    for (let slot = 0; slot < maxSlot; slot++) {
+      const pBody = await this.sendCommand(`querytarget @a[tag=pvc_slot_${slot}]`);
+      for (const e of parseQueryTargetDetails(pBody.details)) {
+        slotToUid.set(slot, e.uniqueId);
+      }
+      if (this.dummy) {
+        const dBody = await this.sendCommand(
+          `querytarget @e[type=armor_stand,tag=be_pvc_dummy,tag=pvc_slot_${slot}]`,
+        );
+        for (const e of parseQueryTargetDetails(dBody.details)) {
+          slotToUid.set(slot, e.uniqueId);
+        }
+      }
+      if (slotToUid.size >= bpPlayers.length + (this.dummy ? 1 : 0)) break;
+    }
+
+    const nextOccluded = new Set<string>();
+    for (const [slot, uidA] of slotToUid.entries()) {
+      const blkPlayers = await this.sendCommand(`querytarget @a[tag=pvc_blk_${slot}]`);
+      for (const e of parseQueryTargetDetails(blkPlayers.details)) {
+        if (e.uniqueId !== uidA) {
+          nextOccluded.add(makePairKey(uidA, e.uniqueId));
+        }
+      }
+      if (this.dummy) {
+        const blkDummy = await this.sendCommand(
+          `querytarget @e[type=armor_stand,tag=be_pvc_dummy,tag=pvc_blk_${slot}]`,
+        );
+        for (const e of parseQueryTargetDetails(blkDummy.details)) {
+          if (e.uniqueId !== uidA) {
+            nextOccluded.add(makePairKey(uidA, e.uniqueId));
+          }
+        }
+      }
+    }
+    return nextOccluded;
+  }
+
   private async pollWallOcclusion(): Promise<void> {
     if (!this.isConnected || this.wallOcclusionBusy) return;
     if (!this.isWallOcclusionEnabled()) {
@@ -548,29 +593,36 @@ export class BedrockWsBridge extends EventEmitter {
       return;
     }
 
-    const targets: Array<{
-      uniqueId: string;
-      position: PlayerState["position"];
-      dimension: number;
-    }> = this.players.map((p) => ({
-      uniqueId: p.uniqueId,
-      position: p.position,
-      dimension: p.dimension,
-    }));
-    if (this.dummy) {
-      targets.push({
-        uniqueId: this.dummy.uniqueId,
-        position: this.dummy.position,
-        dimension: this.dummy.dimension,
-      });
-    }
-    if (targets.length < 2) {
-      this.occludedPairs.clear();
-      return;
-    }
-
     this.wallOcclusionBusy = true;
     try {
+      // Behavior Pack (Script API JS) が有効ならその高精度判定を優先使用
+      const bpOccluded = await this.pollWallOcclusionFromBehaviorPack();
+      if (bpOccluded !== null) {
+        this.occludedPairs = bpOccluded;
+        return;
+      }
+
+      const targets: Array<{
+        uniqueId: string;
+        position: PlayerState["position"];
+        dimension: number;
+      }> = this.players.map((p) => ({
+        uniqueId: p.uniqueId,
+        position: p.position,
+        dimension: p.dimension,
+      }));
+      if (this.dummy) {
+        targets.push({
+          uniqueId: this.dummy.uniqueId,
+          position: this.dummy.position,
+          dimension: this.dummy.dimension,
+        });
+      }
+      if (targets.length < 2) {
+        this.occludedPairs.clear();
+        return;
+      }
+
       const maxDist = this.getMaxDistance();
       const nextOccluded = new Set<string>();
 
