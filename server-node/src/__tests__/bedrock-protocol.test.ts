@@ -7,6 +7,7 @@ import {
   buildActionbarCommand,
   buildCaveCommands,
   buildClearDummyCommands,
+  buildLineOfSightCommands,
   buildQueryDummyCommands,
   buildQueryTargetForPlayerCommand,
   buildSpawnDummyCommands,
@@ -15,6 +16,7 @@ import {
   parseListPlayers,
   parseQueryTargetDetails,
   parseTestforVictims,
+  sampleSegmentBlocks,
 } from "../bedrock/protocol.js";
 
 test("createCommandRequest builds valid Bedrock payload", () => {
@@ -94,4 +96,25 @@ test("dummy and cave command builders generate valid Bedrock commands", () => {
 test("command builders escape quotes and newlines", () => {
   assert.equal(buildQueryTargetForPlayerCommand('Al"ice'), 'querytarget "Al\\"ice"');
   assert.equal(buildActionbarCommand('Al"ice', "🔇\nMUTED"), 'title "Al\\"ice" actionbar 🔇 MUTED');
+});
+
+test("sampleSegmentBlocks excludes endpoints and captures intermediate blocks", () => {
+  assert.deepEqual(
+    sampleSegmentBlocks({ x: 0.2, y: 64, z: 0.2 }, { x: 0.8, y: 64, z: 0.8 }),
+    [],
+  );
+
+  const blocks = sampleSegmentBlocks({ x: 0.5, y: 64, z: 0.5 }, { x: 4.5, y: 64, z: 0.5 });
+  assert.deepEqual(blocks, [
+    { x: 1, y: 64, z: 0 },
+    { x: 2, y: 64, z: 0 },
+    { x: 3, y: 64, z: 0 },
+  ]);
+});
+
+test("buildLineOfSightCommands includes dimension clause and chunks conditions", () => {
+  const cmds = buildLineOfSightCommands({ x: 0, y: 64, z: 0 }, { x: 15, y: 64, z: 0 }, 1, 10);
+  assert.equal(cmds.length, 2);
+  assert.ok(cmds[0].startsWith("execute in nether if block "));
+  assert.ok(cmds[0].endsWith(" run testfor @a[c=1]"));
 });

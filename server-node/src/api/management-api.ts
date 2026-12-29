@@ -59,6 +59,8 @@ function validateConfigPatch(
       | "gainSmoothMs"
       | "filterSmoothMs"
       | "caveReverbWet"
+      | "wallOcclusionGain"
+      | "wallMuffleCutoffHz"
       | "dummyEchoDelayMs",
     min: number,
     max: number,
@@ -76,7 +78,12 @@ function validateConfigPatch(
   };
 
   const boolField = (
-    key: "selfEchoDebug" | "forceCaveReverb" | "dummySpeakerMode",
+    key:
+      | "selfEchoDebug"
+      | "forceCaveReverb"
+      | "wallOcclusionEnabled"
+      | "wallMuffleEnabled"
+      | "dummySpeakerMode",
   ): string | null => {
     if (!(key in body)) return null;
     if (typeof body[key] !== "boolean") {
@@ -97,9 +104,13 @@ function validateConfigPatch(
     numField("gainSmoothMs", 1, 500),
     numField("filterSmoothMs", 1, 500),
     numField("caveReverbWet", 0, 0.8),
+    numField("wallOcclusionGain", 0, 1),
+    numField("wallMuffleCutoffHz", 200, 4000),
     numField("dummyEchoDelayMs", 40, 1000),
     boolField("selfEchoDebug"),
     boolField("forceCaveReverb"),
+    boolField("wallOcclusionEnabled"),
+    boolField("wallMuffleEnabled"),
     boolField("dummySpeakerMode"),
   ];
   for (const err of checks) {

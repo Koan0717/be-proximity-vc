@@ -1,0 +1,3 @@
+item.pvc:settings.name=VC Settings
+item.pvc:mic_mute.name=Mute Mic
+item.pvc:mic_unmute.name=Unmute Mic

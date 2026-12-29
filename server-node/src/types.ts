@@ -40,6 +40,10 @@ export interface MixerConfig {
   filterSmoothMs: number;
   caveReverbWet: number;
   forceCaveReverb: boolean;
+  wallOcclusionEnabled: boolean;
+  wallOcclusionGain: number;
+  wallMuffleEnabled: boolean;
+  wallMuffleCutoffHz: number;
   dummySpeakerMode: boolean;
   dummyEchoDelayMs: number;
 }
@@ -61,6 +65,10 @@ export const DEFAULT_MIXER_CONFIG: MixerConfig = {
   filterSmoothMs: 80,
   caveReverbWet: 0.4,
   forceCaveReverb: false,
+  wallOcclusionEnabled: true,
+  wallOcclusionGain: 0,
+  wallMuffleEnabled: false,
+  wallMuffleCutoffHz: 600,
   dummySpeakerMode: false,
   dummyEchoDelayMs: 500,
 };
@@ -113,4 +121,8 @@ export function dimensionName(dimension: DimensionId): string {
     default:
       return `dim(${dimension})`;
   }
+}
+
+export function makePairKey(aUniqueId: string, bUniqueId: string): string {
+  return aUniqueId < bUniqueId ? `${aUniqueId}|${bUniqueId}` : `${bUniqueId}|${aUniqueId}`;
 }

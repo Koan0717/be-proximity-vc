@@ -1,0 +1,15 @@
+{
+  "resource_pack_name": "be-proximity-vc",
+  "texture_name": "atlas.items",
+  "texture_data": {
+    "pvc_settings_gear": {
+      "textures": "textures/items/pvc_settings_gear"
+    },
+    "pvc_mic_mute": {
+      "textures": "textures/items/pvc_mic_mute"
+    },
+    "pvc_mic_unmute": {
+      "textures": "textures/items/pvc_mic_unmute"
+    }
+  }
+}
